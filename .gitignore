@@ -1,0 +1,13 @@
+config.local.yml
+data/
+processed/
+cache/
+exports/
+*.rds
+*.csv
+*.tsv
+*.cart
+.Rhistory
+.RData
+.Rproj.user/
+site/
