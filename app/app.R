@@ -14,8 +14,11 @@ if (!exists("make_split", mode = "function")) {
 options(shiny.maxRequestSize = 500 * 1024^2)
 
 ANALYSIS_TABS <- c("scan", "split", "expr", "path", "verhaak")
+ENABLED_COHORTS <- c("GBM", "Demo")   # add "LGG" once its grade/subgroup handling is written
 DE_FDR <- 0.05
 DE_LFC <- 1
+
+cohort_label <- function(k) ifelse(k %in% c("GBM", "LGG"), paste0("TCGA-", k), k)
 
 resolve_gene <- function(gene, genes) {
   g <- trimws(gene)
@@ -43,6 +46,7 @@ head_tags <- tags$head(
 analysis_bar <- conditionalPanel(
   condition = "['scan','split','expr','path','verhaak'].indexOf(input.tabs) > -1",
   div(class = "analysis-bar",
+      div(class = "bar-cohort", uiOutput("cohort_switch")),
       div(class = "bar-gene",
           textInput("gene", "Gene", value = "EGFR", placeholder = "Gene symbol"),
           actionButton("analyze", "Analyze", class = "btn-primary")),
@@ -151,7 +155,7 @@ ui <- navbarPage(
            fluidRow(
              column(7, pl_card("Survival within each subtype", plate("vh_km", "380px"))),
              column(5, pl_card("Is the gene independent of subtype?",
-                               subtitle = "Likelihood-ratio test: does adding the gene improve a Cox model that already has subtype, age, sex and treatment?",
+                               subtitle = "Likelihood-ratio test: does adding the gene improve a Cox model that already has subtype and the clinical covariates?",
                                uiOutput("vh_lrt")))
            )
   ),
@@ -163,6 +167,8 @@ ui <- navbarPage(
                       coming_soon("Methylation", "RNA-seq-matched methylation arrays: probe-level differences between the high and low groups of the selected split.")),
              tabPanel("miRNA-seq", value = "soon_mirna",
                       coming_soon("miRNA-seq", "Matched miRNA expression for the selected split, including miRNAs predicted to target the gene.")),
+             tabPanel("TCGA-LGG", value = "soon_lgg",
+                      coming_soon("TCGA-LGG", "Lower-grade glioma, with grade and molecular subgroups (IDH, 1p/19q) as covariates.")),
              tabPanel("External cohorts", value = "soon_ext",
                       coming_soon("External cohorts", "GLASS and CGGA: does the gene's survival association hold in independent glioma cohorts?"))
   ),
@@ -189,52 +195,103 @@ ui <- navbarPage(
 
 # ======================= server =======================
 server <- function(input, output, session) {
-  rv <- reactiveValues(data = NULL, source = NULL)
+  # rv$cohorts holds every loaded cohort; rv$data is the active one
+  rv <- reactiveValues(cohorts = list(), sources = list(), active = NULL, data = NULL, source = NULL)
   gene_sel <- reactiveVal(NULL)
   perm_B   <- reactiveVal(500)
   
-  # ---------- loading ----------
-  on_loaded <- function(obj, source) {
-    rv$data <- obj; rv$source <- source
+  cohort_key <- function(obj) {
+    k <- obj$build_info$cohort
+    if (is.null(k) || !nzchar(k)) "GBM" else if (toupper(k) %in% c("GBM", "LGG")) toupper(k) else k
+  }
+  
+  # Make a loaded cohort the active one; keep the current gene if it exists there
+  activate <- function(k) {
+    obj <- rv$cohorts[[k]]
+    rv$active <- k; rv$data <- obj; rv$source <- rv$sources[[k]]
     session$sendCustomMessage("gene-list", unname(rownames(obj$expr)))
     g <- resolve_gene(input$gene, rownames(obj$expr))$gene
     if (is.null(g) && "EGFR" %in% rownames(obj$expr)) g <- "EGFR"
     if (!is.null(g)) updateTextInput(session, "gene", value = g)
     gene_sel(g); perm_B(500)
-    updateNavbarPage(session, "tabs", selected = "scan")
   }
   
   observeEvent(input$rds, {
-    res <- withProgress(message = "Reading data file", value = 0.3, {
-      obj <- tryCatch(readRDS(input$rds$datapath), error = function(e) e)
-      setProgress(0.8, message = "Checking the file")
-      obj
-    })
-    if (inherits(res, "error")) {
-      showNotification(paste("Couldn't read the file:", conditionMessage(res)), type = "error", duration = NULL)
-      return()
+    files <- input$rds; loaded <- character()
+    for (i in seq_len(nrow(files))) {
+      res <- withProgress(message = paste("Reading", files$name[i]), value = 0.3, {
+        obj <- tryCatch(readRDS(files$datapath[i]), error = function(e) e)
+        setProgress(0.8, message = "Checking the file")
+        obj
+      })
+      if (inherits(res, "error")) {
+        showNotification(paste0("Couldn't read ", files$name[i], ": ", conditionMessage(res)),
+                         type = "error", duration = NULL)
+        next
+      }
+      probs <- validate_processed(res)
+      if (length(probs)) {
+        showNotification(HTML(paste0(files$name[i], ":<br>", paste(probs, collapse = "<br>"))),
+                         type = "error", duration = NULL)
+        next
+      }
+      k <- cohort_key(res)
+      if (!k %in% ENABLED_COHORTS) {
+        showNotification(sprintf("%s isn't enabled in the dashboard yet.", cohort_label(k)),
+                         type = "warning", duration = NULL)
+        next
+      }
+      rv$cohorts[[k]] <- res; rv$sources[[k]] <- files$name[i]
+      loaded <- c(loaded, k)
     }
-    probs <- validate_processed(res)
-    if (length(probs)) {
-      showNotification(HTML(paste(probs, collapse = "<br>")), type = "error", duration = NULL)
-      return()
-    }
-    on_loaded(res, input$rds$name)
-    showNotification("Data loaded.", type = "message")
+    if (!length(loaded)) return()
+    activate(if ("GBM" %in% loaded) "GBM" else loaded[1])
+    showNotification(paste0("Loaded ", paste(cohort_label(loaded), collapse = " and "), "."), type = "message")
+    updateNavbarPage(session, "tabs", selected = "scan")
   })
   
   observeEvent(input$demo, {
     obj <- withProgress(message = "Generating demo data", value = 0.5, make_demo_data())
-    on_loaded(obj, "Demo data (synthetic, not real patients)")
+    rv$cohorts[["Demo"]] <- obj; rv$sources[["Demo"]] <- "Synthetic, not real patients"
+    activate("Demo")
     showNotification("Demo data loaded.", type = "message")
+    updateNavbarPage(session, "tabs", selected = "scan")
   })
   
+  output$cohort_switch <- renderUI({
+    ks <- names(rv$cohorts)
+    if (!length(ks)) return(NULL)
+    if (length(ks) == 1)
+      return(div(class = "form-group", tags$label(class = "control-label", "Cohort"),
+                 div(class = "cohort-single", cohort_label(ks))))
+    div(class = "segmented",
+        radioButtons("cohort", "Cohort", inline = TRUE, selected = rv$active,
+                     choices = stats::setNames(ks, cohort_label(ks))))
+  })
+  
+  observeEvent(input$cohort, {
+    if (!identical(input$cohort, rv$active) && input$cohort %in% names(rv$cohorts)) {
+      prev <- gene_sel()
+      activate(input$cohort)
+      if (!is.null(prev) && !is.null(gene_sel()) && !identical(prev, gene_sel()))
+        showNotification(sprintf("%s isn't in %s; showing %s instead.", prev,
+                                 cohort_label(input$cohort), gene_sel()), type = "warning")
+    }
+  }, ignoreInit = TRUE)
+  
   output$data_summary <- renderUI({
-    d <- rv$data
-    if (is.null(d)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
+    ks <- names(rv$cohorts)
+    if (!length(ks)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
+    tagList(lapply(ks, function(k) div(class = "cohort-block",
+                                       h5(class = "cohort-name", cohort_label(k),
+                                          if (identical(k, rv$active)) span(class = "cohort-active", "In use")),
+                                       cohort_facts(rv$cohorts[[k]], rv$sources[[k]]))))
+  })
+  
+  cohort_facts <- function(d, source) {
     cl <- d$clinical; ok <- cl$os_valid %in% TRUE; tx <- table(cl$treatment)
     tags$dl(class = "data-facts",
-            tags$dt("Source"),   tags$dd(rv$source),
+            tags$dt("File"),     tags$dd(source),
             tags$dt("Version"),  tags$dd(d$build_info$version),
             tags$dt("Genes"),    tags$dd(format(nrow(d$expr), big.mark = ",")),
             tags$dt("Patients"), tags$dd(ncol(d$expr)),
@@ -242,10 +299,12 @@ server <- function(input, output, session) {
             tags$dd(sprintf("%d (%d deaths)", sum(ok), sum(cl$event[ok], na.rm = TRUE))),
             tags$dt("Treatment"), tags$dd(paste(names(tx), tx, sep = ": ", collapse = "; ")),
             tags$dt("Verhaak calls"), tags$dd(if (is.null(d$verhaak)) "Not in file" else "Included"),
+            tags$dt("Grade"), tags$dd(if (is.null(cl$grade)) "Not recorded" else
+              paste(names(table(cl$grade)), table(cl$grade), sep = ": ", collapse = "; ")),
             tags$dt("Gene sets"), tags$dd(if (is.null(d$gene_sets)) "Not in file" else
               sprintf("%d Hallmark sets", length(d$gene_sets)))
     )
-  })
+  }
   
   observeEvent(input$analyze, {
     d <- rv$data
@@ -269,6 +328,7 @@ server <- function(input, output, session) {
                      expr = as.numeric(d$expr[g, keep]), age = cl$age,
                      sex = droplevels(as.factor(cl$sex)),
                      treatment = droplevels(as.factor(cl$treatment)), stringsAsFactors = FALSE)
+    if (!is.null(cl$grade)) df$grade <- droplevels(as.factor(cl$grade))
     vh <- verhaak_for_gene(d, g)
     if (!is.null(vh))
       df$subtype <- droplevels(factor(vh$subtype[match(df$patient_id, vh$patient_id)],
@@ -330,10 +390,10 @@ server <- function(input, output, session) {
   
   output$cont_cox <- renderUI({
     df <- base()$df
-    clin <- covars_present(df, c("age", "sex", "treatment"))
-    rows <- list(Unadjusted = cox_term(fit_cox(df, "expr"), "^expr$", ph = FALSE),
-                 `Age + sex + treatment` = cox_term(fit_cox(df, paste(c("expr", clin), collapse = " + ")),
-                                                    "^expr$", ph = FALSE))
+    clin <- covars_present(df, CLIN_VARS)
+    rows <- list(Unadjusted = cox_term(fit_cox(df, "expr"), "^expr$", ph = FALSE))
+    rows[[clin_label(clin)]] <- cox_term(fit_cox(df, paste(c("expr", clin), collapse = " + ")),
+                                         "^expr$", ph = FALSE)
     if ("subtype" %in% names(df))
       rows[["+ Verhaak subtype"]] <- cox_term(fit_cox(df, paste(c("expr", clin, "subtype"), collapse = " + ")),
                                               "^expr$", ph = FALSE)
@@ -368,7 +428,7 @@ server <- function(input, output, session) {
   })
   
   output$forest <- renderPlot({
-    s <- sel(); clin <- covars_present(s$df, c("age", "sex", "treatment"))
+    s <- sel(); clin <- covars_present(s$df, CLIN_VARS)
     fit <- fit_cox(s$df, paste(c("group", clin), collapse = " + "))
     validate(need(!is.null(fit), "The adjusted model could not be fitted."))
     plot_forest(tidy_cox(fit, s$gene), "Adjusted Cox model")
@@ -455,7 +515,10 @@ server <- function(input, output, session) {
   # ---------- Verhaak ----------
   vh_r <- reactive({
     s <- sel(); b <- base()
-    validate(need("subtype" %in% names(s$df), "This data file has no Verhaak subtype calls."))
+    validate(need("subtype" %in% names(s$df),
+                  if (identical(rv$active, "LGG"))
+                    "Verhaak subtypes are defined for glioblastoma, so this tab applies to TCGA-GBM only." else
+                      "This data file has no Verhaak subtype calls."))
     df <- s$df[!is.na(s$df$subtype), ]
     list(df = df, vh = b$vh, loo = b$loo, gene = s$gene,
          assoc = verhaak_association(df$group, df$subtype), lrt = verhaak_lrt(df))
@@ -544,7 +607,5 @@ server <- function(input, output, session) {
   })
   output$speed_table <- renderTable(speed())
 }
-
-shinyApp(ui, server)
 
 shinyApp(ui, server)
