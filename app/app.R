@@ -34,57 +34,86 @@ surv_inputs <- function(d, gene) {
 }
 
 # ---------------- UI ----------------
+head_tags <- tags$head(
+  tags$link(rel = "icon", type = "image/png", href = "emblem.png"),
+  tags$link(rel = "preconnect", href = "https://fonts.googleapis.com"),
+  tags$link(rel = "preconnect", href = "https://fonts.gstatic.com", crossorigin = NA),
+  tags$link(rel = "stylesheet",
+            href = "https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Josefin+Sans:wght@300;400;600&display=swap"),
+  tags$link(rel = "stylesheet", href = "theme.css"),
+  tags$script(src = "neural.js"),
+  tags$script(src = "busy.js")
+)
+
 ui <- navbarPage(
-  title = "GBM Network Dashboard: Phase 0 test",
+  title = tags$span(class = "brand",
+                    tags$img(src = "logo-dark.png", alt = "Pointer Lab"),
+                    tags$span(class = "brand-sub", "GBM Network")),
+  windowTitle = "GBM Network Dashboard",
   id = "tabs",
+  header = head_tags,
   
-  tabPanel("1. Load data",
+  tabPanel("Load data", value = "load",
+           div(class = "hero",
+               h1("Investigate a gene in glioblastoma"),
+               p(class = "lead",
+                 "Load the processed TCGA-GBM data, choose a gene, and see how its expression relates to overall survival.")
+           ),
            fluidRow(
-             column(6,
-                    h4("Load the processed data file"),
-                    p("Select tcga_gbm_rna_v<version>.rds from GBM_Network/processed/ on the lab drive.",
-                      "Your browser reads the file locally; it is not uploaded to any server."),
-                    fileInput("rds", NULL, accept = ".rds", buttonLabel = "Choose .rds file"),
-                    p("Or test without the drive:"),
-                    actionButton("demo", "Use synthetic demo data")
-             ),
-             column(6, h4("Loaded data"), verbatimTextOutput("data_summary"))
+             column(7, div(class = "well",
+                           h4("Load the data"),
+                           p(class = "muted",
+                             "Choose tcga_gbm_rna_v<version>.rds from GBM_Network/processed/ on the lab drive.",
+                             "Your browser reads the file on this computer; nothing is uploaded."),
+                           fileInput("rds", NULL, accept = ".rds", buttonLabel = "Choose file",
+                                     placeholder = "No file chosen", width = "100%"),
+                           div(class = "or-line", "No drive access right now?"),
+                           actionButton("demo", "Use demo data")
+             )),
+             column(5, div(class = "well", h4("Loaded data"), uiOutput("data_summary")))
            )
   ),
   
-  tabPanel("2. Kaplan-Meier test",
+  tabPanel("Kaplan-Meier", value = "km",
            sidebarLayout(
              sidebarPanel(
                textInput("gene", "Gene symbol", value = "EGFR"),
                selectInput("split", "Split",
                            choices = stats::setNames(split_defs$id, split_defs$label),
                            selected = "Median"),
-               actionButton("run_km", "Draw Kaplan-Meier", class = "btn-primary"),
-               br(), br(), textOutput("km_msg")
+               actionButton("run_km", "Draw Kaplan-Meier curve", class = "btn-primary"),
+               br(), br(), p(class = "muted", textOutput("km_msg", inline = TRUE))
              ),
-             mainPanel(plotOutput("km_plot", height = "520px"))
+             mainPanel(uiOutput("km_area"))
            )
   ),
   
-  tabPanel("3. Package check",
-           p("Checks which packages the full dashboard needs are available in this browser.",
-             "Missing packages are fetched from the WebAssembly repositories, so the first run can take several minutes."),
-           actionButton("run_pkg", "Run package check", class = "btn-primary"),
-           br(), br(), tableOutput("pkg_table")
+  tabPanel("Package check", value = "pkgs",
+           div(class = "well",
+               h4("Which packages work in this browser"),
+               p(class = "muted",
+                 "Checks the packages the full dashboard needs. Missing ones are fetched from the",
+                 "WebAssembly repositories, so the first run can take several minutes."),
+               actionButton("run_pkg", "Run package check", class = "btn-primary"),
+               br(), br(), tableOutput("pkg_table")
+           )
   ),
   
-  tabPanel("4. Speed test",
-           p("Uses the gene from tab 2. Results show how long the slow steps take in the browser."),
-           numericInput("perm_B", "Permutations to time", value = 200, min = 20, max = 5000, step = 20),
-           actionButton("run_perm", "Time permutation p-value"),
-           actionButton("run_welch", "Time genome-wide t-tests (base R)"),
-           actionButton("run_limma", "Time limma (if available)"),
-           br(), br(), tableOutput("speed_table")
+  tabPanel("Speed test", value = "speed",
+           div(class = "well",
+               h4("How long the slow steps take"),
+               p(class = "muted", "Uses the gene from the Kaplan-Meier tab."),
+               numericInput("perm_B", "Permutations to time", value = 200, min = 20, max = 5000, step = 20),
+               actionButton("run_perm", "Time permutation p-value"), " ",
+               actionButton("run_welch", "Time genome-wide t-tests"), " ",
+               actionButton("run_limma", "Time limma"),
+               br(), br(), tableOutput("speed_table")
+           )
   ),
   
-  footer = div(style = "padding: 10px 15px; color: #777; font-size: 12px;",
-               paste0(R.version.string, " | running in ",
-                      if (in_browser()) "browser (webR)" else "desktop R"))
+  footer = div(class = "app-footer",
+               paste0("Pointer Lab | ", R.version.string, " | running in ",
+                      if (in_browser()) "your browser (webR)" else "desktop R"))
 )
 
 # ---------------- server ----------------
@@ -114,28 +143,31 @@ server <- function(input, output, session) {
   
   observeEvent(input$demo, {
     withProgress(message = "Generating synthetic data...", value = 0.5, {
-      rv$data <- make_demo_data(); rv$source <- "synthetic demo data (not real patients)"
+      rv$data <- make_demo_data(); rv$source <- "Demo data (synthetic, not real patients)"
     })
-    showNotification("Demo data ready.", type = "message")
+    showNotification("Demo data loaded.", type = "message")
   })
   
-  output$data_summary <- renderText({
+  output$data_summary <- renderUI({
     d <- rv$data
-    if (is.null(d)) return("No data loaded yet.")
+    if (is.null(d)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
     cl <- d$clinical; ok <- cl$os_valid %in% TRUE
-    paste0("Source: ", rv$source,
-           "\nVersion: ", d$build_info$version,
-           "\nGenes: ", nrow(d$expr),
-           "\nPatients: ", ncol(d$expr),
-           "\nSurvival-valid: ", sum(ok), " (events: ", sum(cl$event[ok], na.rm = TRUE), ")",
-           "\nTreatment: ", paste(names(table(cl$treatment)), table(cl$treatment),
-                                  sep = "=", collapse = ", "))
+    tx <- table(cl$treatment)
+    tags$dl(class = "data-facts",
+            tags$dt("Source"),   tags$dd(rv$source),
+            tags$dt("Version"),  tags$dd(d$build_info$version),
+            tags$dt("Genes"),    tags$dd(format(nrow(d$expr), big.mark = ",")),
+            tags$dt("Patients"), tags$dd(ncol(d$expr)),
+            tags$dt("With survival data"),
+            tags$dd(sprintf("%d (%d deaths)", sum(ok), sum(cl$event[ok], na.rm = TRUE))),
+            tags$dt("Treatment"), tags$dd(paste(names(tx), tx, sep = ": ", collapse = "; "))
+    )
   })
   
   # Shared: validated data + gene for tabs 2 and 4 (notifies and returns NULL on problems)
   get_gene_inputs <- function() {
     d <- rv$data
-    if (is.null(d)) { showNotification("Load data first (tab 1).", type = "warning"); return(NULL) }
+    if (is.null(d)) { showNotification("Load data first on the Load data tab.", type = "warning"); return(NULL) }
     r <- resolve_gene(input$gene, rownames(d$expr))
     if (is.null(r$gene)) { showNotification(r$msg, type = "warning"); return(NULL) }
     c(list(gene = r$gene), surv_inputs(d, r$gene))
@@ -144,7 +176,7 @@ server <- function(input, output, session) {
   # ---- 2. Kaplan-Meier ----
   km_result <- eventReactive(input$run_km, {
     d <- rv$data
-    validate(need(!is.null(d), "Load data first (tab 1)."))
+    validate(need(!is.null(d), "Load data first on the Load data tab."))
     r <- resolve_gene(input$gene, rownames(d$expr))
     validate(need(!is.null(r$gene), r$msg))
     s  <- surv_inputs(d, r$gene)
@@ -159,7 +191,13 @@ server <- function(input, output, session) {
          secs = as.numeric(difftime(Sys.time(), t0, units = "secs")))
   })
   
-  output$km_plot <- renderPlot(km_result()$plot)
+  output$km_area <- renderUI({
+    if (input$run_km == 0)
+      return(div(class = "empty-state", "Choose a gene and a split, then draw the Kaplan-Meier curve."))
+    km_result()   # surfaces validation messages (missing data, unknown gene) here
+    div(class = "plate", plotOutput("km_plot", height = "520px"))
+  })
+  output$km_plot <- renderPlot(km_result()$plot, bg = "white")
   output$km_msg  <- renderText({
     k <- km_result()
     sprintf("%s, %s: Low n = %d, High n = %d. Computed in %.2f s.",
@@ -221,7 +259,7 @@ server <- function(input, output, session) {
   observeEvent(input$run_limma, {
     lim <- "limma"   # kept in a variable so Shinylive doesn't try to bundle it
     if (!requireNamespace(lim, quietly = TRUE)) {
-      showNotification("limma is not loaded. Run the package check (tab 3) first.", type = "warning")
+      showNotification("limma is not loaded. Run the package check first.", type = "warning")
       return()
     }
     s <- get_gene_inputs(); if (is.null(s)) return()

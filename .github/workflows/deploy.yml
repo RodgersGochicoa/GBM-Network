@@ -32,6 +32,9 @@ jobs:
       - name: Export app with Shinylive
         run: Rscript -e 'shinylive::export("app", "site")'
 
+      - name: Add startup screen
+        run: Rscript tools/inject_boot_loader.R
+
       - uses: actions/configure-pages@v5
 
       - uses: actions/upload-pages-artifact@v3

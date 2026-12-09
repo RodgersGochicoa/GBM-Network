@@ -1,0 +1,30 @@
+/* Startup screen shown while Shinylive starts R in the browser */
+#pl-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background-color: #0d0c10;
+  background-image:
+    radial-gradient(1100px 560px at 10% -12%, rgba(236, 180, 40, 0.08), transparent 62%),
+    radial-gradient(900px 520px at 108% 112%, rgba(236, 180, 40, 0.05), transparent 60%);
+  color: #edeae3;
+  font-family: "Atkinson Hyperlegible", "Segoe UI", system-ui, sans-serif;
+  text-align: center;
+  transition: opacity .6s ease;
+}
+#pl-boot.pl-hide { opacity: 0; pointer-events: none; }
+#pl-boot canvas { width: min(640px, 92vw); height: min(460px, 58vh); }
+#pl-boot .pl-boot-logo { height: 46px; width: auto; margin: 4px 0 18px; }
+#pl-boot .pl-boot-msg {
+  font-family: "Josefin Sans", "Century Gothic", Futura, sans-serif;
+  font-size: 20px;
+  letter-spacing: 0.05em;
+  margin: 0 0 6px;
+}
+#pl-boot .pl-boot-note { color: #8e8c93; font-size: 14px; margin: 0; max-width: 54ch; }
+@media (prefers-reduced-motion: reduce) { #pl-boot { transition: none; } }
