@@ -55,7 +55,7 @@ ui <- navbarPage(
   tabPanel("2. Kaplan-Meier test",
            sidebarLayout(
              sidebarPanel(
-               textInput("gene", "Gene symbol", value = "KCNH2"),
+               textInput("gene", "Gene symbol", value = "EGFR"),
                selectInput("split", "Split",
                            choices = stats::setNames(split_defs$id, split_defs$label),
                            selected = "Median"),

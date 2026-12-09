@@ -23,14 +23,14 @@ validate_processed <- function(obj) {
 # Not real patients: for testing the site before/without the drive.
 make_demo_data <- function(n_genes = 19000, n_samples = 170, seed = 1) {
   set.seed(seed)
-  genes <- c("KCNH2", "CD44", "EGFR", "OLIG2", sprintf("DEMO%05d", seq_len(n_genes - 4)))
+  genes <- c("CD44", "EGFR", "OLIG2", sprintf("DEMO%05d", seq_len(n_genes - 4)))
   ids   <- sprintf("DEMO-%04d", seq_len(n_samples))
   base  <- stats::rgamma(n_genes, shape = 2, rate = 0.6)
   expr  <- matrix(pmax(0, stats::rnorm(n_genes * n_samples, mean = base, sd = 0.8)),
                   nrow = n_genes, dimnames = list(genes, ids))
   
-  # Make KCNH2 mildly prognostic so the KM curve shows something
-  risk <- scale(expr["KCNH2", ])[, 1]
+  # Make EGFR mildly prognostic so the KM curve shows something
+  risk <- scale(expr["EGFR", ])[, 1]
   t_ev <- stats::rexp(n_samples, rate = 0.06 * exp(0.4 * risk))
   t_cn <- stats::runif(n_samples, 6, 60)
   clinical <- data.frame(
