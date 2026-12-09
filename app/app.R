@@ -1,10 +1,7 @@
 # ============================================================
-# GBM Network Dashboard — Phase 0 feasibility test
-# Runs in the browser via Shinylive (webR). Tests:
-#   1. loading the processed .rds from the drive (or synthetic demo data)
-#   2. drawing a Kaplan-Meier curve for one gene and one split
-#   3. which required packages are available in the browser
-#   4. speed of the slow steps (permutations, genome-wide DE)
+# GBM Network Dashboard (Pointer Lab)
+# Runs in the browser via Shinylive (webR). One gene at a time:
+# cutoff scan -> selected split -> expression -> pathways -> Verhaak.
 # ============================================================
 library(shiny)
 library(ggplot2)
@@ -14,26 +11,23 @@ library(survival)
 if (!exists("make_split", mode = "function")) {
   for (f in list.files("R", pattern = "\\.R$", full.names = TRUE)) source(f, local = FALSE)
 }
+options(shiny.maxRequestSize = 500 * 1024^2)
 
-options(shiny.maxRequestSize = 500 * 1024^2)   # allow large .rds files
+ANALYSIS_TABS <- c("scan", "split", "expr", "path", "verhaak")
+DE_FDR <- 0.05
+DE_LFC <- 1
 
-# ---------------- helpers ----------------
 resolve_gene <- function(gene, genes) {
   g <- trimws(gene)
   hit <- genes[toupper(genes) == toupper(g)]
   if (length(hit)) return(list(gene = hit[1], msg = NULL))
   sugg <- utils::head(agrep(g, genes, value = TRUE, max.distance = 1), 5)
   list(gene = NULL,
-       msg = paste0("Gene '", g, "' not found.",
-                    if (length(sugg)) paste0(" Did you mean: ", paste(sugg, collapse = ", "), "?") else ""))
+       msg = paste0("Gene '", g, "' isn't in this data.",
+                    if (length(sugg)) paste0(" Did you mean ", paste(sugg, collapse = ", "), "?") else ""))
 }
 
-surv_inputs <- function(d, gene) {
-  keep <- d$clinical$os_valid %in% TRUE
-  list(time = d$clinical$OS[keep], event = d$clinical$event[keep], x = d$expr[gene, keep])
-}
-
-# ---------------- UI ----------------
+# ======================= UI =======================
 head_tags <- tags$head(
   tags$link(rel = "icon", type = "image/png", href = "emblem.png"),
   tags$link(rel = "preconnect", href = "https://fonts.googleapis.com"),
@@ -42,7 +36,21 @@ head_tags <- tags$head(
             href = "https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Josefin+Sans:wght@300;400;600&display=swap"),
   tags$link(rel = "stylesheet", href = "theme.css"),
   tags$script(src = "neural.js"),
-  tags$script(src = "busy.js")
+  tags$script(src = "busy.js"),
+  tags$script(src = "app.js")
+)
+
+analysis_bar <- conditionalPanel(
+  condition = "['scan','split','expr','path','verhaak'].indexOf(input.tabs) > -1",
+  div(class = "analysis-bar",
+      div(class = "bar-gene",
+          textInput("gene", "Gene", value = "EGFR", placeholder = "Gene symbol"),
+          actionButton("analyze", "Analyze", class = "btn-primary")),
+      div(class = "segmented",
+          radioButtons("split", "Split", inline = TRUE, selected = "Median",
+                       choices = stats::setNames(split_defs$id, split_defs$label))),
+      div(class = "bar-status", uiOutput("bar_status", inline = TRUE))
+  )
 )
 
 ui <- navbarPage(
@@ -50,65 +58,128 @@ ui <- navbarPage(
                     tags$img(src = "logo-dark.png", alt = "Pointer Lab"),
                     tags$span(class = "brand-sub", "GBM Network")),
   windowTitle = "GBM Network Dashboard",
-  id = "tabs",
-  header = head_tags,
+  id = "tabs", collapsible = TRUE,
+  header = tagList(head_tags, analysis_bar),
   
-  tabPanel("Load data", value = "load",
+  # ---------- data ----------
+  tabPanel("Data", value = "data",
            div(class = "hero",
                h1("Investigate a gene in glioblastoma"),
                p(class = "lead",
                  "Load the processed TCGA-GBM data, choose a gene, and see how its expression relates to overall survival.")
            ),
            fluidRow(
-             column(7, div(class = "well",
-                           h4("Load the data"),
-                           p(class = "muted",
-                             "Choose tcga_gbm_rna_v<version>.rds from GBM_Network/processed/ on the lab drive.",
-                             "Your browser reads the file on this computer; nothing is uploaded."),
-                           fileInput("rds", NULL, accept = ".rds", buttonLabel = "Choose file",
-                                     placeholder = "No file chosen", width = "100%"),
-                           div(class = "or-line", "No drive access right now?"),
-                           actionButton("demo", "Use demo data")
+             column(7, pl_card("Load the data",
+                               p(class = "muted",
+                                 "Choose tcga_gbm_rna_v<version>.rds from GBM_Network/processed/ on the lab drive.",
+                                 "Your browser reads the file on this computer; nothing is uploaded."),
+                               fileInput("rds", NULL, accept = ".rds", buttonLabel = "Choose file",
+                                         placeholder = "No file chosen", width = "100%"),
+                               div(class = "or-line", "No drive access right now?"),
+                               actionButton("demo", "Use demo data")
              )),
-             column(5, div(class = "well", h4("Loaded data"), uiOutput("data_summary")))
+             column(5, pl_card("Loaded data", uiOutput("data_summary")))
            )
   ),
   
-  tabPanel("Kaplan-Meier", value = "km",
-           sidebarLayout(
-             sidebarPanel(
-               textInput("gene", "Gene symbol", value = "EGFR"),
-               selectInput("split", "Split",
-                           choices = stats::setNames(split_defs$id, split_defs$label),
-                           selected = "Median"),
-               actionButton("run_km", "Draw Kaplan-Meier curve", class = "btn-primary"),
-               br(), br(), p(class = "muted", textOutput("km_msg", inline = TRUE))
-             ),
-             mainPanel(uiOutput("km_area"))
+  # ---------- cutoff scan ----------
+  tabPanel("Cutoff scan", value = "scan",
+           pl_card("Survival at each cutoff",
+                   subtitle = "Each panel splits patients at a different expression cutoff. High is above the cutoff; Low is at or below it.",
+                   plate("scan_km", "340px")),
+           fluidRow(
+             column(8, pl_card("Cutoff comparison",
+                               uiOutput("scan_table"),
+                               div(class = "note-caution", p(
+                                 tags$strong("Picking the best of five cutoffs inflates significance."),
+                                 " Holm corrects across the five splits. The permutation p compares each result with the best",
+                                 " p-value found in shuffled survival data. The continuous model needs no cutoff and is the safest reference.")),
+                               actionButton("perm_more", "Refine with 2,000 permutations", class = "btn-default btn-sm")
+             )),
+             column(4, pl_card("Continuous expression",
+                               subtitle = "Hazard ratio per 1-unit increase in log2(TPM+1). No cutoff involved.",
+                               uiOutput("cont_cox")))
            )
   ),
   
-  tabPanel("Package check", value = "pkgs",
-           div(class = "well",
-               h4("Which packages work in this browser"),
-               p(class = "muted",
-                 "Checks the packages the full dashboard needs. Missing ones are fetched from the",
-                 "WebAssembly repositories, so the first run can take several minutes."),
-               actionButton("run_pkg", "Run package check", class = "btn-primary"),
-               br(), br(), tableOutput("pkg_table")
+  # ---------- selected split ----------
+  tabPanel("Selected split", value = "split",
+           fluidRow(
+             column(5, pl_card("Expression by group", plate("violin", "470px"))),
+             column(7, pl_card("Overall survival", plate("km_main", "470px")))
+           ),
+           fluidRow(
+             column(7, pl_card("Cox proportional hazards",
+                               subtitle = "Hazard ratio for the gene; the reference group is Low. PH p tests the proportional-hazards assumption (below 0.05 suggests it may not hold).",
+                               uiOutput("cox_table"))),
+             column(5, pl_card("Adjusted model",
+                               subtitle = "Age, sex and treatment. Treatment reference: Combination Therapy.",
+                               plate("forest", "380px")))
            )
   ),
   
-  tabPanel("Speed test", value = "speed",
-           div(class = "well",
-               h4("How long the slow steps take"),
-               p(class = "muted", "Uses the gene from the Kaplan-Meier tab."),
-               numericInput("perm_B", "Permutations to time", value = 200, min = 20, max = 5000, step = 20),
-               actionButton("run_perm", "Time permutation p-value"), " ",
-               actionButton("run_welch", "Time genome-wide t-tests"), " ",
-               actionButton("run_limma", "Time limma"),
-               br(), br(), tableOutput("speed_table")
+  # ---------- expression ----------
+  tabPanel("Expression", value = "expr",
+           fluidRow(
+             column(7, pl_card("Volcano plot",
+                               subtitle = "Welch t-test with Benjamini-Hochberg FDR (limma in the full release). Circled: the query gene.",
+                               plate("volcano", "480px"))),
+             column(5, pl_card("Differentially expressed genes", uiOutput("de_counts"), uiOutput("de_top")))
+           ),
+           pl_card("Top genes across patients",
+                   subtitle = "The 25 most up- and 25 most down-regulated genes by t-statistic; each row z-scored for display.",
+                   plate("heatmap", "720px"), uiOutput("heatmap_legend"))
+  ),
+  
+  # ---------- pathways ----------
+  tabPanel("Pathways", value = "path",
+           fluidRow(
+             column(7, pl_card("Hallmark pathways",
+                               subtitle = "Preranked GSEA on the t-statistic with 500 gene-set permutations. The query gene is left out of the ranking.",
+                               plate("gsea_lolli", "480px"))),
+             column(5, pl_card("Enrichment curve", uiOutput("pathway_picker"), plate("gsea_curve", "380px")))
+           ),
+           pl_card("All pathways", uiOutput("gsea_table"))
+  ),
+  
+  # ---------- Verhaak ----------
+  tabPanel("Verhaak subtype", value = "verhaak",
+           fluidRow(
+             column(6, pl_card("Subtype composition", plate("vh_comp", "420px"))),
+             column(6, pl_card("Subtype scores", plate("vh_scores", "420px")))
+           ),
+           fluidRow(
+             column(7, pl_card("Survival within each subtype", plate("vh_km", "380px"))),
+             column(5, pl_card("Is the gene independent of subtype?",
+                               subtitle = "Likelihood-ratio test: does adding the gene improve a Cox model that already has subtype, age, sex and treatment?",
+                               uiOutput("vh_lrt")))
            )
+  ),
+  
+  navbarMenu("Coming soon",
+             tabPanel("snRNA-seq", value = "soon_sn",
+                      coming_soon("snRNA-seq", "Single-nucleus expression for glioblastoma: which cell populations express the gene, and how they differ between high and low tumours.")),
+             tabPanel("Methylation", value = "soon_meth",
+                      coming_soon("Methylation", "RNA-seq-matched methylation arrays: probe-level differences between the high and low groups of the selected split.")),
+             tabPanel("miRNA-seq", value = "soon_mirna",
+                      coming_soon("miRNA-seq", "Matched miRNA expression for the selected split, including miRNAs predicted to target the gene.")),
+             tabPanel("External cohorts", value = "soon_ext",
+                      coming_soon("External cohorts", "GLASS and CGGA: does the gene's survival association hold in independent glioma cohorts?"))
+  ),
+  
+  navbarMenu("Diagnostics",
+             tabPanel("Package check", value = "pkgs",
+                      pl_card("Which packages work in this browser",
+                              subtitle = "Missing packages are fetched from the WebAssembly repositories, so the first run can take several minutes.",
+                              actionButton("run_pkg", "Run package check", class = "btn-primary"),
+                              br(), br(), tableOutput("pkg_table"))),
+             tabPanel("Speed test", value = "speed",
+                      pl_card("How long the slow steps take", subtitle = "Uses the gene in the analysis bar.",
+                              numericInput("perm_B", "Permutations to time", value = 200, min = 20, max = 5000, step = 20),
+                              actionButton("run_perm", "Time permutation p-value"), " ",
+                              actionButton("run_welch", "Time genome-wide t-tests"), " ",
+                              actionButton("run_limma", "Time limma"),
+                              br(), br(), tableOutput("speed_table")))
   ),
   
   footer = div(class = "app-footer",
@@ -116,43 +187,52 @@ ui <- navbarPage(
                       if (in_browser()) "your browser (webR)" else "desktop R"))
 )
 
-# ---------------- server ----------------
+# ======================= server =======================
 server <- function(input, output, session) {
   rv <- reactiveValues(data = NULL, source = NULL)
+  gene_sel <- reactiveVal(NULL)
+  perm_B   <- reactiveVal(500)
   
-  # ---- 1. load data ----
+  # ---------- loading ----------
+  on_loaded <- function(obj, source) {
+    rv$data <- obj; rv$source <- source
+    session$sendCustomMessage("gene-list", unname(rownames(obj$expr)))
+    g <- resolve_gene(input$gene, rownames(obj$expr))$gene
+    if (is.null(g) && "EGFR" %in% rownames(obj$expr)) g <- "EGFR"
+    if (!is.null(g)) updateTextInput(session, "gene", value = g)
+    gene_sel(g); perm_B(500)
+    updateNavbarPage(session, "tabs", selected = "scan")
+  }
+  
   observeEvent(input$rds, {
-    res <- withProgress(message = "Reading data file...", value = 0.3, {
+    res <- withProgress(message = "Reading data file", value = 0.3, {
       obj <- tryCatch(readRDS(input$rds$datapath), error = function(e) e)
-      setProgress(0.8, message = "Validating...")
+      setProgress(0.8, message = "Checking the file")
       obj
     })
     if (inherits(res, "error")) {
-      showNotification(paste("Could not read file:", conditionMessage(res)),
-                       type = "error", duration = NULL)
-    } else {
-      probs <- validate_processed(res)
-      if (length(probs)) {
-        showNotification(HTML(paste(probs, collapse = "<br>")), type = "error", duration = NULL)
-      } else {
-        rv$data <- res; rv$source <- input$rds$name
-        showNotification("Data loaded.", type = "message")
-      }
+      showNotification(paste("Couldn't read the file:", conditionMessage(res)), type = "error", duration = NULL)
+      return()
     }
+    probs <- validate_processed(res)
+    if (length(probs)) {
+      showNotification(HTML(paste(probs, collapse = "<br>")), type = "error", duration = NULL)
+      return()
+    }
+    on_loaded(res, input$rds$name)
+    showNotification("Data loaded.", type = "message")
   })
   
   observeEvent(input$demo, {
-    withProgress(message = "Generating synthetic data...", value = 0.5, {
-      rv$data <- make_demo_data(); rv$source <- "Demo data (synthetic, not real patients)"
-    })
+    obj <- withProgress(message = "Generating demo data", value = 0.5, make_demo_data())
+    on_loaded(obj, "Demo data (synthetic, not real patients)")
     showNotification("Demo data loaded.", type = "message")
   })
   
   output$data_summary <- renderUI({
     d <- rv$data
     if (is.null(d)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
-    cl <- d$clinical; ok <- cl$os_valid %in% TRUE
-    tx <- table(cl$treatment)
+    cl <- d$clinical; ok <- cl$os_valid %in% TRUE; tx <- table(cl$treatment)
     tags$dl(class = "data-facts",
             tags$dt("Source"),   tags$dd(rv$source),
             tags$dt("Version"),  tags$dd(d$build_info$version),
@@ -160,119 +240,311 @@ server <- function(input, output, session) {
             tags$dt("Patients"), tags$dd(ncol(d$expr)),
             tags$dt("With survival data"),
             tags$dd(sprintf("%d (%d deaths)", sum(ok), sum(cl$event[ok], na.rm = TRUE))),
-            tags$dt("Treatment"), tags$dd(paste(names(tx), tx, sep = ": ", collapse = "; "))
+            tags$dt("Treatment"), tags$dd(paste(names(tx), tx, sep = ": ", collapse = "; ")),
+            tags$dt("Verhaak calls"), tags$dd(if (is.null(d$verhaak)) "Not in file" else "Included"),
+            tags$dt("Gene sets"), tags$dd(if (is.null(d$gene_sets)) "Not in file" else
+              sprintf("%d Hallmark sets", length(d$gene_sets)))
     )
   })
   
-  # Shared: validated data + gene for tabs 2 and 4 (notifies and returns NULL on problems)
-  get_gene_inputs <- function() {
+  observeEvent(input$analyze, {
     d <- rv$data
-    if (is.null(d)) { showNotification("Load data first on the Load data tab.", type = "warning"); return(NULL) }
+    if (is.null(d)) { showNotification("Load data first on the Data tab.", type = "warning"); return() }
     r <- resolve_gene(input$gene, rownames(d$expr))
-    if (is.null(r$gene)) { showNotification(r$msg, type = "warning"); return(NULL) }
-    c(list(gene = r$gene), surv_inputs(d, r$gene))
-  }
+    if (is.null(r$gene)) { showNotification(r$msg, type = "warning"); return() }
+    updateTextInput(session, "gene", value = r$gene)
+    gene_sel(r$gene); perm_B(500)
+    if (!(input$tabs %in% ANALYSIS_TABS)) updateNavbarPage(session, "tabs", selected = "scan")
+  })
   
-  # ---- 2. Kaplan-Meier ----
-  km_result <- eventReactive(input$run_km, {
+  # ---------- core reactives ----------
+  base <- reactive({
     d <- rv$data
-    validate(need(!is.null(d), "Load data first on the Load data tab."))
-    r <- resolve_gene(input$gene, rownames(d$expr))
-    validate(need(!is.null(r$gene), r$msg))
-    s  <- surv_inputs(d, r$gene)
-    sp <- split_defs[split_defs$id == input$split, ]
-    t0 <- Sys.time()
-    grp <- make_split(s$x, sp$prob)
-    validate(need(length(unique(grp)) == 2,
-                  "This split puts every patient in one group (too many tied values)."))
-    p   <- logrank_p(s$time, s$event, grp)
-    plt <- plot_km(s$time, s$event, grp, r$gene, sp$label, p)
-    list(plot = plt, gene = r$gene, split = sp$label, n = table(grp),
-         secs = as.numeric(difftime(Sys.time(), t0, units = "secs")))
+    validate(need(!is.null(d), "Load data on the Data tab to begin."),
+             need(!is.null(gene_sel()), "Enter a gene and select Analyze."))
+    g <- gene_sel()
+    keep <- d$clinical$os_valid %in% TRUE
+    cl <- d$clinical[keep, ]
+    df <- data.frame(patient_id = cl$patient_id, time = cl$OS, event = cl$event,
+                     expr = as.numeric(d$expr[g, keep]), age = cl$age,
+                     sex = droplevels(as.factor(cl$sex)),
+                     treatment = droplevels(as.factor(cl$treatment)), stringsAsFactors = FALSE)
+    vh <- verhaak_for_gene(d, g)
+    if (!is.null(vh))
+      df$subtype <- droplevels(factor(vh$subtype[match(df$patient_id, vh$patient_id)],
+                                      levels = subtype_names))
+    list(gene = g, df = df, keep = keep, vh = vh,
+         loo = !is.null(d$verhaak_loo) && !is.null(d$verhaak_loo[[g]]))
   })
   
-  output$km_area <- renderUI({
-    if (input$run_km == 0)
-      return(div(class = "empty-state", "Choose a gene and a split, then draw the Kaplan-Meier curve."))
-    km_result()   # surfaces validation messages (missing data, unknown gene) here
-    div(class = "plate", plotOutput("km_plot", height = "520px"))
+  scan_r <- reactive(scan_splits(base()$df))
+  
+  perm_r <- reactive({
+    b <- base(); B <- perm_B(); set.seed(1)
+    withProgress(message = sprintf("Running %s permutations", format(B, big.mark = ",")), value = 0,
+                 perm_min_p(b$df$time, b$df$event, all_splits(b$df$expr), B, progress = function(f) setProgress(f)))
   })
-  output$km_plot <- renderPlot(km_result()$plot, bg = "white")
-  output$km_msg  <- renderText({
-    k <- km_result()
-    sprintf("%s, %s: Low n = %d, High n = %d. Computed in %.2f s.",
-            k$gene, k$split, k$n[["Low"]], k$n[["High"]], k$secs)
+  observeEvent(input$perm_more, perm_B(2000))
+  
+  sel <- reactive({
+    b <- base(); sp <- split_defs[split_defs$id == input$split, ]
+    req(nrow(sp) == 1)
+    df <- b$df; df$group <- make_split(df$expr, sp$prob)
+    validate(need(length(unique(df$group)) == 2,
+                  "This split puts every patient in one group (too many tied values). Choose another split."))
+    list(gene = b$gene, split = sp, df = df,
+         cutoff = stats::quantile(df$expr, sp$prob, names = FALSE),
+         p = logrank_p(df$time, df$event, df$group))
   })
   
-  # ---- 3. package check ----
+  output$bar_status <- renderUI({
+    if (is.null(rv$data)) return(span(class = "bar-fact", "No data loaded"))
+    if (is.null(gene_sel())) return(span(class = "bar-fact", "Choose a gene"))
+    b <- base(); s <- tryCatch(sel(), error = function(e) NULL)
+    tagList(
+      span(class = "bar-fact gene", b$gene),
+      span(class = "bar-fact", sprintf("%d patients, %d deaths", nrow(b$df), sum(b$df$event))),
+      if (!is.null(s)) span(class = "bar-fact",
+                            sprintf("%d low, %d high", sum(s$df$group == "Low"), sum(s$df$group == "High")))
+    )
+  })
+  
+  # ---------- cutoff scan ----------
+  output$scan_km <- renderPlot(plot_km_scan(base()$df, scan_r(), base()$gene), bg = "white")
+  
+  output$scan_table <- renderUI({
+    sc <- scan_r(); pm <- perm_r()
+    sc$p_perm <- perm_adjust(sc$p_logrank, pm)
+    tbl <- data.frame(Split = sc$label, `Low n` = sc$n_low, `High n` = sc$n_high,
+                      `HR (95% CI)` = fmt_hr(sc$HR, sc$lower, sc$upper),
+                      `Log-rank p` = fmt_p(sc$p_logrank), `Holm p` = fmt_p(sc$p_holm),
+                      `Permutation p` = fmt_p(sc$p_perm), check.names = FALSE)
+    tagList(
+      result_table(tbl, row_class = ifelse(sc$id == input$split, "is-current", ""),
+                   sig = list(`Log-rank p` = sc$p_logrank, `Holm p` = sc$p_holm, `Permutation p` = sc$p_perm)),
+      p(class = "table-note", sprintf(
+        "Highlighted: the split chosen in the bar above. Lowest raw p: %s. Permutation p from %s shuffles.",
+        sc$label[which.min(sc$p_logrank)], format(length(pm), big.mark = ",")))
+    )
+  })
+  
+  output$cont_cox <- renderUI({
+    df <- base()$df
+    clin <- covars_present(df, c("age", "sex", "treatment"))
+    rows <- list(Unadjusted = cox_term(fit_cox(df, "expr"), "^expr$", ph = FALSE),
+                 `Age + sex + treatment` = cox_term(fit_cox(df, paste(c("expr", clin), collapse = " + ")),
+                                                    "^expr$", ph = FALSE))
+    if ("subtype" %in% names(df))
+      rows[["+ Verhaak subtype"]] <- cox_term(fit_cox(df, paste(c("expr", clin, "subtype"), collapse = " + ")),
+                                              "^expr$", ph = FALSE)
+    div(lapply(names(rows), function(nm) {
+      r <- rows[[nm]]
+      div(class = "hr-row",
+          span(class = "hr-model", nm),
+          span(class = "hr-val", fmt_hr(r$HR, r$lower, r$upper)),
+          span(class = paste("hr-p", if (!is.na(r$p) && r$p < 0.05) "sig"), fmt_pe(r$p)))
+    }))
+  })
+  
+  # ---------- selected split ----------
+  output$violin <- renderPlot({
+    s <- sel(); plot_violin(s$df, s$gene, s$cutoff, s$split$label)
+  }, bg = "white")
+  
+  output$km_main <- renderPlot({
+    s <- sel()
+    hr <- cox_term(fit_cox(s$df, "group"), "^groupHigh$", ph = FALSE)
+    draw_stacked(plot_km_risk(s$df, s$gene, s$split$label, s$p, hr))
+  }, bg = "white")
+  
+  cox_r <- reactive(cox_models(sel()$df))
+  output$cox_table <- renderUI({
+    cr <- cox_r()
+    tbl <- data.frame(Expression = ifelse(cr$variable == "Binary", "High vs low", "Per log2 unit"),
+                      Model = cr$model, `HR (95% CI)` = fmt_hr(cr$HR, cr$lower, cr$upper),
+                      p = fmt_p(cr$p), n = cr$n, Deaths = cr$events, `PH p` = fmt_p(cr$ph_p),
+                      check.names = FALSE)
+    result_table(tbl, num_cols = c("HR (95% CI)", "p", "n", "Deaths", "PH p"), sig = list(p = cr$p))
+  })
+  
+  output$forest <- renderPlot({
+    s <- sel(); clin <- covars_present(s$df, c("age", "sex", "treatment"))
+    fit <- fit_cox(s$df, paste(c("group", clin), collapse = " + "))
+    validate(need(!is.null(fit), "The adjusted model could not be fitted."))
+    plot_forest(tidy_cox(fit, s$gene), "Adjusted Cox model")
+  }, bg = "white")
+  
+  # ---------- expression ----------
+  de_r <- reactive({
+    s <- sel(); b <- base()
+    withProgress(message = "Comparing expression across all genes", value = 0.5,
+                 de_table(rv$data$expr[, b$keep, drop = FALSE], s$df$group))
+  })
+  
+  output$volcano <- renderPlot(plot_volcano(de_r(), sel()$gene, DE_FDR, DE_LFC), bg = "white")
+  
+  output$de_counts <- renderUI({
+    cat <- classify_de(de_r(), DE_FDR, DE_LFC)
+    tagList(
+      div(class = "stat-pair",
+          div(class = "stat", span(class = "stat-num up", sum(cat == "Up")),
+              span(class = "stat-label", "higher in the High group")),
+          div(class = "stat", span(class = "stat-num down", sum(cat == "Down")),
+              span(class = "stat-label", "lower in the High group"))),
+      p(class = "table-note", sprintf("FDR < %.2f and |log2FC| > %g", DE_FDR, DE_LFC))
+    )
+  })
+  
+  output$de_top <- renderUI({
+    res <- de_r(); res$cat <- classify_de(res, DE_FDR, DE_LFC)
+    up <- res[res$cat == "Up", ];   up <- utils::head(up[order(up$FDR), ], 6)
+    dn <- res[res$cat == "Down", ]; dn <- utils::head(dn[order(dn$FDR), ], 6)
+    top <- rbind(up, dn)
+    if (!nrow(top)) return(p(class = "muted", "No genes pass both thresholds for this split."))
+    tbl <- data.frame(Gene = top$gene, Direction = ifelse(top$cat == "Up", "Up", "Down"),
+                      log2FC = sprintf("%.2f", top$logFC), FDR = fmt_p(top$FDR), check.names = FALSE)
+    tagList(h4(style = "margin-top: 8px;", "Strongest genes"), result_table(tbl, num_cols = c("log2FC", "FDR")))
+  })
+  
+  output$heatmap <- renderPlot({
+    s <- sel(); b <- base()
+    plot_heatmap(rv$data$expr[, b$keep, drop = FALSE], s$df, de_r(), s$gene)
+  }, bg = "white")
+  
+  output$heatmap_legend <- renderUI({
+    s <- sel(); dd <- s$df[order(s$df$group, s$df$expr), ]
+    legend_chips(heatmap_tracks(dd, s$gene))
+  })
+  
+  # ---------- pathways ----------
+  gsea_r <- reactive({
+    d <- rv$data
+    validate(need(!is.null(d$gene_sets), "This data file has no gene sets. Rebuild it with the gene sets included."))
+    res <- de_r(); st <- res$t; names(st) <- res$gene
+    st <- st[is.finite(st) & names(st) != sel()$gene]
+    set.seed(1)
+    out <- withProgress(message = "Running pathway enrichment", value = 0,
+                        run_gsea(st, d$gene_sets, B = 500, progress = function(f) setProgress(f)))
+    validate(need(!is.null(out), "No gene set had between 15 and 500 genes in this data."))
+    list(res = out, ranked = sort(st, decreasing = TRUE))
+  })
+  
+  output$pathway_picker <- renderUI({
+    g <- gsea_r()$res
+    selectInput("pathway", "Pathway", width = "100%",
+                choices = stats::setNames(g$pathway, pretty_pathway(g$pathway)), selected = g$pathway[1])
+  })
+  
+  output$gsea_lolli <- renderPlot(plot_gsea_lollipop(gsea_r()$res, sel()$gene), bg = "white")
+  
+  output$gsea_curve <- renderPlot({
+    req(input$pathway); g <- gsea_r()
+    row <- g$res[g$res$pathway == input$pathway, ]
+    req(nrow(row) == 1)
+    plot_gsea_curve(gsea_curve(g$ranked, rv$data$gene_sets[[input$pathway]]),
+                    pretty_pathway(input$pathway), row$NES, row$FDR)
+  }, bg = "white")
+  
+  output$gsea_table <- renderUI({
+    g <- gsea_r()$res
+    tbl <- data.frame(Pathway = pretty_pathway(g$pathway), Genes = g$size,
+                      NES = sprintf("%.2f", g$NES), p = fmt_p(g$p), FDR = fmt_p(g$FDR), check.names = FALSE)
+    result_table(tbl, sig = list(FDR = g$FDR))
+  })
+  
+  # ---------- Verhaak ----------
+  vh_r <- reactive({
+    s <- sel(); b <- base()
+    validate(need("subtype" %in% names(s$df), "This data file has no Verhaak subtype calls."))
+    df <- s$df[!is.na(s$df$subtype), ]
+    list(df = df, vh = b$vh, loo = b$loo, gene = s$gene,
+         assoc = verhaak_association(df$group, df$subtype), lrt = verhaak_lrt(df))
+  })
+  
+  output$vh_comp   <- renderPlot({ v <- vh_r(); plot_verhaak_composition(v$df, v$gene, v$assoc) }, bg = "white")
+  output$vh_scores <- renderPlot({ v <- vh_r(); plot_verhaak_scores(v$df, v$vh, v$gene) }, bg = "white")
+  output$vh_km <- renderPlot({
+    v <- vh_r(); p <- plot_km_by_subtype(v$df, v$gene)
+    validate(need(!is.null(p), "Too few patients per subtype to compare."))
+    p
+  }, bg = "white")
+  
+  output$vh_lrt <- renderUI({
+    v <- vh_r(); l <- v$lrt
+    if (is.null(l)) return(p(class = "muted", "The models could not be fitted for this split."))
+    verdict <- if (l$p < 0.05)
+      sprintf("Yes. %s adds information beyond subtype and clinical factors.", v$gene) else
+        sprintf("Not clearly. Adding %s does not significantly improve the model.", v$gene)
+    tagList(
+      p(class = "verdict", verdict),
+      tags$dl(class = "facts",
+              tags$dt("Likelihood-ratio test"),
+              tags$dd(sprintf("chi-squared = %.2f, df = %d, %s", l$chisq, l$df, fmt_pe(l$p))),
+              tags$dt("C-index without gene"), tags$dd(sprintf("%.3f", l$c_base)),
+              tags$dt("C-index with gene"),    tags$dd(sprintf("%.3f", l$c_full)),
+              tags$dt("Patients, deaths"),     tags$dd(sprintf("%d, %d", l$n, l$events)),
+              tags$dt("Group vs subtype"),     tags$dd(paste0(v$assoc$test, ", ", fmt_pe(v$assoc$p)))
+      ),
+      if (isTRUE(v$loo)) p(class = "table-note", sprintf(
+        "%s is in a Verhaak signature, so subtypes here were recomputed without it.", v$gene))
+    )
+  })
+  
+  # ---------- diagnostics ----------
   pkg_results <- eventReactive(input$run_pkg, {
     n <- nrow(pkgs_to_check); out <- vector("list", n)
-    withProgress(message = "Checking packages...", value = 0, {
+    withProgress(message = "Checking packages", value = 0, {
       for (i in seq_len(n)) {
         setProgress((i - 1) / n, detail = pkgs_to_check$package[i])
         out[[i]] <- check_one_package(pkgs_to_check$package[i])
       }
     })
-    res <- do.call(rbind, out)
-    res$needed_for <- pkgs_to_check$needed_for
+    res <- do.call(rbind, out); res$needed_for <- pkgs_to_check$needed_for
     res[, c("package", "needed_for", "status", "seconds")]
   })
   output$pkg_table <- renderTable(pkg_results())
   
-  # ---- 4. speed tests ----
-  speed <- reactiveVal(data.frame(test = character(), result = character(),
-                                  seconds = numeric(), stringsAsFactors = FALSE))
+  speed <- reactiveVal(data.frame(test = character(), result = character(), seconds = numeric(),
+                                  stringsAsFactors = FALSE))
   add_speed <- function(test, result, secs) {
     speed(rbind(speed(), data.frame(test = test, result = result, seconds = round(secs, 2),
                                     stringsAsFactors = FALSE)))
   }
-  
+  speed_inputs <- function() {
+    b <- tryCatch(base(), error = function(e) NULL)
+    if (is.null(b)) showNotification("Load data and analyze a gene first.", type = "warning")
+    b
+  }
   observeEvent(input$run_perm, {
-    s <- get_gene_inputs(); if (is.null(s)) return()
-    B <- max(20, as.integer(input$perm_B))
-    t0 <- Sys.time()
-    splits <- all_splits(s$x)
-    obs <- min_split_p(s$time, s$event, splits)
-    perm <- withProgress(message = "Running permutations...", value = 0, {
-      perm_min_p(s$time, s$event, splits, B, progress = function(f) setProgress(f))
-    })
-    secs  <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
-    p_adj <- (1 + sum(perm <= obs)) / (B + 1)
-    add_speed(sprintf("Permutation min-p, %s, B = %d", s$gene, B),
-              sprintf("observed min p = %.3g; adjusted p = %.3g; est. %.0f s for B = 2000",
-                      obs, p_adj, secs * 2000 / B),
-              secs)
+    b <- speed_inputs(); if (is.null(b)) return()
+    B <- max(20, as.integer(input$perm_B)); t0 <- Sys.time()
+    perm <- withProgress(message = "Timing permutations", value = 0,
+                         perm_min_p(b$df$time, b$df$event, all_splits(b$df$expr), B, progress = function(f) setProgress(f)))
+    secs <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
+    add_speed(sprintf("Permutation min-p, %s, B = %d", b$gene, B),
+              sprintf("est. %.0f s for B = 2,000", secs * 2000 / B), secs)
   })
-  
   observeEvent(input$run_welch, {
-    s <- get_gene_inputs(); if (is.null(s)) return()
-    d <- rv$data; keep <- d$clinical$os_valid %in% TRUE
-    grp <- make_split(s$x, 0.5)
+    b <- speed_inputs(); if (is.null(b)) return()
     t0 <- Sys.time()
-    res <- withProgress(message = "Running t-tests on all genes...", value = 0.5,
-                        fast_welch(d$expr[, keep, drop = FALSE], grp))
-    add_speed(sprintf("Welch t-tests, %d genes (median split of %s)", nrow(res), s$gene),
-              sprintf("%d genes with p < 0.05 (unadjusted)", sum(res$p < 0.05, na.rm = TRUE)),
+    res <- de_table(rv$data$expr[, b$keep, drop = FALSE], make_split(b$df$expr, 0.5))
+    add_speed(sprintf("Welch t-tests, %d genes", nrow(res)), "completed",
               as.numeric(difftime(Sys.time(), t0, units = "secs")))
   })
-  
   observeEvent(input$run_limma, {
     lim <- "limma"   # kept in a variable so Shinylive doesn't try to bundle it
     if (!requireNamespace(lim, quietly = TRUE)) {
-      showNotification("limma is not loaded. Run the package check first.", type = "warning")
-      return()
+      showNotification("limma is not loaded. Run the package check first.", type = "warning"); return()
     }
-    s <- get_gene_inputs(); if (is.null(s)) return()
-    d <- rv$data; keep <- d$clinical$os_valid %in% TRUE
-    grp <- make_split(s$x, 0.5)
+    b <- speed_inputs(); if (is.null(b)) return()
     t0 <- Sys.time()
-    withProgress(message = "Running limma...", value = 0.5,
-                 limma_benchmark(d$expr[, keep, drop = FALSE], grp))
-    add_speed(sprintf("limma lmFit + eBayes, %d genes", nrow(d$expr)), "completed",
+    limma_benchmark(rv$data$expr[, b$keep, drop = FALSE], make_split(b$df$expr, 0.5))
+    add_speed(sprintf("limma, %d genes", nrow(rv$data$expr)), "completed",
               as.numeric(difftime(Sys.time(), t0, units = "secs")))
   })
-  
   output$speed_table <- renderTable(speed())
 }
+
+shinyApp(ui, server)
 
 shinyApp(ui, server)
