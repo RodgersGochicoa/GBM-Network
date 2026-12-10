@@ -410,3 +410,21 @@ label, .control-label { color: var(--ash); font-weight: 400; }
 .fig-tools a:hover, .fig-tools a:focus { color: var(--bolt); text-decoration: underline; }
 .bar-download { padding-bottom: 1px; }
 .bar-download .btn { white-space: nowrap; }
+
+/* methylation / miRNA sample balance */
+.omics-status {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px;
+  padding: 14px 20px; margin-bottom: 22px; border-radius: 12px;
+  border: 1px solid var(--seam); background: linear-gradient(180deg, var(--basalt-2), var(--basalt));
+}
+.omics-status.caution { border-color: rgba(236, 180, 40, 0.6); background: rgba(236, 180, 40, 0.08); }
+.omics-status.blocked { border-color: rgba(229, 72, 77, 0.7); background: rgba(229, 72, 77, 0.08); }
+.omics-counts { display: flex; align-items: baseline; gap: 10px; }
+.omics-counts .stat-num { font-size: 30px; }
+.omics-split { display: flex; gap: 8px; }
+.omics-split span { padding: 3px 11px; border-radius: 999px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.chip-low  { background: rgba(31, 120, 180, 0.2);  color: #9fcbee; }
+.chip-high { background: rgba(227, 26, 28, 0.18); color: #f5a3a3; }
+.omics-msg { flex-basis: 100%; margin: 0; font-size: 14px; }
+.omics-status.caution .omics-msg { color: var(--bolt); }
+.omics-status.blocked .omics-msg { color: #f5a3a3; }

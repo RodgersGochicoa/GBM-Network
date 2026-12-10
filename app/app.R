@@ -13,7 +13,7 @@ if (!exists("make_split", mode = "function")) {
 }
 options(shiny.maxRequestSize = 500 * 1024^2)
 
-ANALYSIS_TABS <- c("scan", "split", "expr", "path", "verhaak")
+ANALYSIS_TABS <- c("scan", "split", "expr", "path", "verhaak", "meth", "mirna")
 ENABLED_COHORTS <- c("GBM", "Demo")   # add "LGG" once its grade/subgroup handling is written
 DE_FDR <- 0.05
 DE_LFC <- 1
@@ -44,7 +44,7 @@ head_tags <- tags$head(
 )
 
 analysis_bar <- conditionalPanel(
-  condition = "['scan','split','expr','path','verhaak'].indexOf(input.tabs) > -1",
+  condition = "['scan','split','expr','path','verhaak','meth','mirna'].indexOf(input.tabs) > -1",
   div(class = "analysis-bar",
       div(class = "bar-cohort", uiOutput("cohort_switch")),
       div(class = "bar-gene",
@@ -76,9 +76,10 @@ ui <- navbarPage(
            fluidRow(
              column(7, pl_card("Load the data",
                                p(class = "muted",
-                                 "Choose tcga_gbm_rna_v<version>.rds from GBM_Network/processed/ on the lab drive.",
-                                 "Your browser reads the file on this computer; nothing is uploaded."),
-                               fileInput("rds", NULL, accept = ".rds", buttonLabel = "Choose file",
+                                 "From GBM_Network/processed/ on the lab drive, choose tcga_gbm_rna_v<version>.rds.",
+                                 "Add tcga_gbm_meth_v<version>.rds and tcga_gbm_mirna_v<version>.rds too (hold Ctrl to select several)",
+                                 "for the Methylation and miRNA tabs. Your browser reads the files on this computer; nothing is uploaded."),
+                               fileInput("rds", NULL, accept = ".rds", multiple = TRUE, buttonLabel = "Choose files",
                                          placeholder = "No file chosen", width = "100%"),
                                div(class = "or-line", "No drive access right now?"),
                                actionButton("demo", "Use demo data")
@@ -161,13 +162,47 @@ ui <- navbarPage(
            )
   ),
   
+  # ---------- methylation ----------
+  tabPanel("Methylation", value = "meth",
+           uiOutput("meth_status"),
+           fluidRow(
+             column(5, pl_card("Promoter methylation of the gene", plate("meth_violin", "430px"))),
+             column(7, pl_card("Methylation vs expression",
+                               subtitle = "Each point is a patient with both measurements; groups come from the RNA split.",
+                               plate("meth_scatter", "430px")))
+           ),
+           fluidRow(
+             column(7, pl_card("Differentially methylated promoters",
+                               subtitle = "Gene-level promoter methylation (mean of single-gene TSS200, TSS1500, 1st exon and 5' UTR probes on the 450k array). Welch t-test on M-values; effect shown as delta beta.",
+                               plate("meth_volcano", "480px"))),
+             column(5, pl_card("Methylation-driven candidates",
+                               subtitle = "Differentially methylated, inversely correlated with the gene's own expression (r < -0.4, FDR < 0.10), and changing in the opposite direction to its RNA.",
+                               uiOutput("meth_counts"), uiOutput("meth_mdg")))
+           ),
+           pl_card("Top promoters across patients", subtitle = "The 20 most hyper- and hypomethylated promoters; rows z-scored for display.",
+                   plate("meth_heatmap", "640px"))
+  ),
+  
+  # ---------- miRNA ----------
+  tabPanel("miRNA", value = "mirna",
+           uiOutput("mirna_status"),
+           fluidRow(
+             column(7, pl_card("Differentially expressed miRNAs",
+                               subtitle = "Read counts, filtered to miRNAs with at least 1 CPM in 10% of patients. limma-voom when available in the browser, otherwise Welch on log-CPM (named in the figure).",
+                               plate("mirna_volcano", "480px"))),
+             column(5, pl_card("Strongest miRNAs", uiOutput("mirna_top")))
+           ),
+           fluidRow(
+             column(6, pl_card("miRNAs that track the gene",
+                               subtitle = "Negative correlation with the gene's mRNA marks candidate regulators; it is not evidence of targeting.",
+                               plate("mirna_cor", "480px"))),
+             column(6, pl_card("Top miRNAs across patients", plate("mirna_heatmap", "480px")))
+           )
+  ),
+  
   navbarMenu("Coming soon",
              tabPanel("snRNA-seq", value = "soon_sn",
                       coming_soon("snRNA-seq", "Single-nucleus expression for glioblastoma: which cell populations express the gene, and how they differ between high and low tumours.")),
-             tabPanel("Methylation", value = "soon_meth",
-                      coming_soon("Methylation", "RNA-seq-matched methylation arrays: probe-level differences between the high and low groups of the selected split.")),
-             tabPanel("miRNA-seq", value = "soon_mirna",
-                      coming_soon("miRNA-seq", "Matched miRNA expression for the selected split, including miRNAs predicted to target the gene.")),
              tabPanel("TCGA-LGG", value = "soon_lgg",
                       coming_soon("TCGA-LGG", "Lower-grade glioma, with grade and molecular subgroups (IDH, 1p/19q) as covariates.")),
              tabPanel("External cohorts", value = "soon_ext",
@@ -197,7 +232,8 @@ ui <- navbarPage(
 # ======================= server =======================
 server <- function(input, output, session) {
   # rv$cohorts holds every loaded cohort; rv$data is the active one
-  rv <- reactiveValues(cohorts = list(), sources = list(), active = NULL, data = NULL, source = NULL)
+  rv <- reactiveValues(cohorts = list(), sources = list(), active = NULL, data = NULL, source = NULL,
+                       omics = list(), omics_src = list())
   gene_sel <- reactiveVal(NULL)
   perm_B   <- reactiveVal(500)
   
@@ -218,7 +254,7 @@ server <- function(input, output, session) {
   }
   
   observeEvent(input$rds, {
-    files <- input$rds; loaded <- character()
+    files <- input$rds; loaded <- character(); loaded_omics <- character()
     for (i in seq_len(nrow(files))) {
       res <- withProgress(message = paste("Reading", files$name[i]), value = 0.3, {
         obj <- tryCatch(readRDS(files$datapath[i]), error = function(e) e)
@@ -228,6 +264,17 @@ server <- function(input, output, session) {
       if (inherits(res, "error")) {
         showNotification(paste0("Couldn't read ", files$name[i], ": ", conditionMessage(res)),
                          type = "error", duration = NULL)
+        next
+      }
+      mod <- res$build_info$modality
+      if (!is.null(mod) && mod %in% c("methylation", "mirna")) {
+        probs <- validate_omics(res)
+        if (length(probs)) {
+          showNotification(paste0(files$name[i], ": ", paste(probs, collapse = " ")), type = "error", duration = NULL)
+          next
+        }
+        rv$omics[[mod]] <- res; rv$omics_src[[mod]] <- files$name[i]
+        loaded_omics <- c(loaded_omics, mod)
         next
       }
       probs <- validate_processed(res)
@@ -245,6 +292,9 @@ server <- function(input, output, session) {
       rv$cohorts[[k]] <- res; rv$sources[[k]] <- files$name[i]
       loaded <- c(loaded, k)
     }
+    if (length(loaded_omics))
+      showNotification(paste0("Loaded ", paste(ifelse(loaded_omics == "methylation", "methylation", "miRNA"),
+                                               collapse = " and "), " data."), type = "message")
     if (!length(loaded)) return()
     activate(if ("GBM" %in% loaded) "GBM" else loaded[1])
     showNotification(paste0("Loaded ", paste(cohort_label(loaded), collapse = " and "), "."), type = "message")
@@ -281,12 +331,24 @@ server <- function(input, output, session) {
   }, ignoreInit = TRUE)
   
   output$data_summary <- renderUI({
-    ks <- names(rv$cohorts)
-    if (!length(ks)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
-    tagList(lapply(ks, function(k) div(class = "cohort-block",
-                                       h5(class = "cohort-name", cohort_label(k),
-                                          if (identical(k, rv$active)) span(class = "cohort-active", "In use")),
-                                       cohort_facts(rv$cohorts[[k]], rv$sources[[k]]))))
+    ks <- names(rv$cohorts); om <- names(rv$omics)
+    if (!length(ks) && !length(om)) return(p(class = "muted", "Nothing loaded yet. Choose a file or use the demo data."))
+    tagList(
+      lapply(ks, function(k) div(class = "cohort-block",
+                                 h5(class = "cohort-name", cohort_label(k),
+                                    if (identical(k, rv$active)) span(class = "cohort-active", "In use")),
+                                 cohort_facts(rv$cohorts[[k]], rv$sources[[k]]))),
+      lapply(om, function(mod) {
+        x <- rv$omics[[mod]]; is_m <- mod == "methylation"
+        div(class = "cohort-block",
+            h5(class = "cohort-name", if (is_m) "Methylation (450k)" else "miRNA-seq"),
+            tags$dl(class = "data-facts",
+                    tags$dt("File"), tags$dd(rv$omics_src[[mod]]),
+                    tags$dt("Version"), tags$dd(x$build_info$version),
+                    tags$dt(if (is_m) "Genes (promoter)" else "miRNAs"),
+                    tags$dd(format(nrow(if (is_m) x$meth_gene else x$counts), big.mark = ",")),
+                    tags$dt("Patients"), tags$dd(ncol(if (is_m) x$meth_gene else x$counts))))
+      }))
   })
   
   cohort_facts <- function(d, source) {
@@ -580,6 +642,112 @@ server <- function(input, output, session) {
                    p
                  })
   )
+  
+  # ---------- methylation + miRNA ----------
+  # Groups come from the RNA split on all patients, then subset to each modality
+  omics_ids <- function(s, mat) intersect(s$df$patient_id, colnames(mat))
+  
+  omics_status <- function(mod, label, hint) renderUI({
+    o <- rv$omics[[mod]]
+    if (is.null(o)) return(div(class = "omics-status",
+                               p(class = "omics-msg muted", paste0("Load ", hint, " on the Data tab to use this tab."))))
+    s <- tryCatch(sel(), error = function(e) NULL)
+    if (is.null(s)) return(NULL)
+    ids <- omics_ids(s, if (mod == "methylation") o$meth_gene else o$counts)
+    b <- balance_info(s$df$group[match(ids, s$df$patient_id)], label)
+    div(class = paste("omics-status", b$level),
+        div(class = "omics-counts", span(class = "stat-num", length(ids)),
+            span(class = "stat-label", sprintf("of %d RNA-seq patients have %s data", nrow(s$df), label))),
+        div(class = "omics-split", span(class = "chip-low", sprintf("%d Low", b$n_low)),
+            span(class = "chip-high", sprintf("%d High", b$n_high))),
+        if (nzchar(b$msg)) p(class = "omics-msg", b$msg))
+  })
+  output$meth_status  <- omics_status("methylation", "methylation", "tcga_gbm_meth_v<version>.rds")
+  output$mirna_status <- omics_status("mirna", "miRNA", "tcga_gbm_mirna_v<version>.rds")
+  
+  meth_r <- reactive({
+    m <- rv$omics$methylation
+    validate(need(!is.null(m), "Load the methylation file on the Data tab."))
+    s <- sel(); ids <- omics_ids(s, m$meth_gene)
+    g <- s$df$group[match(ids, s$df$patient_id)]
+    bal <- balance_info(g, "methylation")
+    validate(need(bal$level != "blocked", bal$msg))
+    B <- m$meth_gene[, ids, drop = FALSE]
+    res <- withProgress(message = "Comparing promoter methylation", value = 0.4, meth_de(B, g))
+    E <- rv$data$expr; cg <- intersect(rownames(B), rownames(E))
+    list(ids = ids, g = g, bal = bal, B = B, gene = s$gene, res = res,
+         expr_q = s$df$expr[match(ids, s$df$patient_id)],
+         cor = rowcor_na(B[cg, , drop = FALSE], E[cg, ids, drop = FALSE]))
+  })
+  
+  meth_gene_df <- function(m) {
+    validate(need(m$gene %in% rownames(m$B),
+                  paste(m$gene, "has no promoter probes on the 450k array after filtering.")))
+    data.frame(group = m$g, beta = as.numeric(m$B[m$gene, ]), expr = m$expr_q)
+  }
+  
+  output$meth_counts <- renderUI({
+    m <- meth_r(); cls <- classify_meth(m$res)
+    tagList(div(class = "stat-pair",
+                div(class = "stat", span(class = "stat-num up", sum(cls == "Hyper")), span(class = "stat-label", "hypermethylated in High")),
+                div(class = "stat", span(class = "stat-num down", sum(cls == "Hypo")), span(class = "stat-label", "hypomethylated in High"))),
+            p(class = "table-note", sprintf("FDR < %.2f and |delta beta| >= %.2f", METH_FDR, METH_DB)))
+  })
+  
+  output$meth_mdg <- renderUI({
+    m <- meth_r(); x <- meth_driven(m$res, m$cor, de_r())
+    if (!nrow(x)) return(p(class = "muted", "No genes meet all three criteria for this split."))
+    x <- utils::head(x, 12)
+    result_table(data.frame(Gene = x$gene, `Delta beta` = sprintf("%+.2f", x$delta_beta),
+                            FDR = fmt_p(x$FDR), r = sprintf("%.2f", x$r),
+                            Direction = ifelse(x$delta_beta > 0, "Hyper, RNA down", "Hypo, RNA up"),
+                            check.names = FALSE),
+                 num_cols = c("Delta beta", "FDR", "r"))
+  })
+  
+  mirna_r <- reactive({
+    m <- rv$omics$mirna
+    validate(need(!is.null(m), "Load the miRNA file on the Data tab."))
+    s <- sel(); ids <- omics_ids(s, m$counts)
+    g <- s$df$group[match(ids, s$df$patient_id)]
+    bal <- balance_info(g, "miRNA")
+    validate(need(bal$level != "blocked", bal$msg))
+    C <- mirna_filter(m$counts[, ids, drop = FALSE])
+    de <- withProgress(message = "Comparing miRNA expression", value = 0.4, mirna_de(C, g))
+    L <- mirna_logcpm(C); eq <- s$df$expr[match(ids, s$df$patient_id)]
+    list(ids = ids, g = g, bal = bal, L = L, gene = s$gene, res = de$res, method = de$method,
+         expr_q = eq, cr = mirna_gene_cor(L, eq))
+  })
+  
+  output$mirna_top <- renderUI({
+    x <- mirna_r(); r <- x$res; r$cls <- classify_mirna(r)
+    top <- utils::head(r[r$cls != "NS", ][order(r$FDR[r$cls != "NS"]), ], 12)
+    tagList(
+      div(class = "stat-pair",
+          div(class = "stat", span(class = "stat-num up", sum(r$cls == "Up")), span(class = "stat-label", "higher in High")),
+          div(class = "stat", span(class = "stat-num down", sum(r$cls == "Down")), span(class = "stat-label", "lower in High"))),
+      p(class = "table-note", sprintf("FDR < %.2f and |log2FC| > %g  |  %s", MIR_FDR, MIR_LFC, x$method)),
+      if (nrow(top)) result_table(data.frame(miRNA = sub("^hsa-", "", top$mirna), log2FC = sprintf("%.2f", top$logFC),
+                                             FDR = fmt_p(top$FDR), check.names = FALSE), num_cols = c("log2FC", "FDR"))
+      else p(class = "muted", "No miRNAs pass both thresholds for this split."))
+  })
+  
+  fig_defs <- c(fig_defs, list(
+    meth_violin = list(title = "Promoter methylation of the gene", w = 5.5, h = 5.5,
+                       make = function() { m <- meth_r(); plot_meth_violin(meth_gene_df(m), m$gene, m$bal) }),
+    meth_scatter = list(title = "Methylation vs expression", w = 7, h = 5.5,
+                        make = function() { m <- meth_r(); plot_meth_scatter(meth_gene_df(m), m$gene, m$bal) }),
+    meth_volcano = list(title = "Differentially methylated promoters", w = 7.5, h = 6,
+                        make = function() { m <- meth_r(); plot_meth_volcano(m$res, m$gene, m$bal) }),
+    meth_heatmap = list(title = "Top promoters across patients", w = 10, h = 9,
+                        make = function() { m <- meth_r(); plot_meth_heatmap(m$B, m$g, m$expr_q, m$res, m$gene, m$bal) }),
+    mirna_volcano = list(title = "Differentially expressed miRNAs", w = 7.5, h = 6,
+                         make = function() { x <- mirna_r(); plot_mirna_volcano(x$res, x$gene, x$bal, x$method) }),
+    mirna_cor = list(title = "miRNAs that track the gene", w = 7, h = 6,
+                     make = function() { x <- mirna_r(); plot_mirna_cor(x$cr, x$gene, length(x$ids)) }),
+    mirna_heatmap = list(title = "Top miRNAs across patients", w = 9, h = 7,
+                         make = function() { x <- mirna_r(); plot_mirna_heatmap(x$L, x$g, x$expr_q, x$res, x$gene, x$bal) })
+  ))
   
   wm_footer <- function() {
     s <- sel()

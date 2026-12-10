@@ -8,11 +8,11 @@
 pkgs_to_check <- data.frame(
   package = c("survival", "ggplot2", "dplyr", "tidyr", "broom",
               "survminer", "ggpubr", "ggrepel", "cowplot", "patchwork",
-              "limma", "fgsea", "GSVA", "msigdbr", "data.table"),
+              "limma", "edgeR", "fgsea", "GSVA", "msigdbr", "data.table"),
   needed_for = c("KM, Cox", "all plots", "data handling", "data handling", "Cox tables",
                  "KM risk tables (optional)", "violin stats (optional)", "volcano labels",
                  "figure layout", "GSEA panel layout",
-                 "differential expression", "GSEA", "ssGSEA (precomputed instead)",
+                 "differential expression", "miRNA voom (with limma)", "GSEA", "ssGSEA (precomputed instead)",
                  "gene sets (precomputed instead)", "fast tables (optional)"),
   stringsAsFactors = FALSE
 )
