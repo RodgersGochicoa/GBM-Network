@@ -7,7 +7,8 @@ grp_cols <- c(Low = col_low, High = col_high)
 
 subtype_cols   <- c(Classical = "#66c2a5", Mesenchymal = "#e78ac3", Neural = "#8da0cb", Proneural = "#fdbf6f")
 treatment_cols <- c(`Combination Therapy` = "#525252", Radiotherapy = "#9ecae1",
-                    Chemotherapy = "#a1d99b", `None/Unknown` = "#d9d9d9")
+                    Chemotherapy = "#a1d99b", `None/Unknown` = "#d9d9d9",
+                    `Other or unknown` = "#d9d9d9")
 sex_cols <- c(female = "#fb6a4a", male = "#4292c6")
 age_cols <- c(`>60` = "#fcbba1", `<=60` = "#c6dbef")
 

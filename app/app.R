@@ -328,6 +328,13 @@ server <- function(input, output, session) {
                      expr = as.numeric(d$expr[g, keep]), age = cl$age,
                      sex = droplevels(as.factor(cl$sex)),
                      treatment = droplevels(as.factor(cl$treatment)), stringsAsFactors = FALSE)
+    # merge treatment groups too small to estimate (< 5 patients) with None/Unknown
+    tx <- as.character(df$treatment); small <- names(which(table(tx) < 5))
+    if (length(small)) {
+      tx[tx %in% c(small, "None/Unknown")] <- "Other or unknown"
+      df$treatment <- droplevels(factor(tx, levels = c(levels(df$treatment), "Other or unknown")))
+    }
+    
     if (!is.null(cl$grade)) df$grade <- droplevels(as.factor(cl$grade))
     vh <- verhaak_for_gene(d, g)
     if (!is.null(vh))
