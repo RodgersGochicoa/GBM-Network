@@ -55,8 +55,9 @@ stack_plots <- function(plots, heights) {
   }
   list(grobs = grobs, heights = heights)
 }
-draw_stacked <- function(sp) {
+draw_stacked <- function(sp, vp = NULL) {
   grid::grid.newpage()
+  if (!is.null(vp)) grid::pushViewport(vp)
   lay <- grid::grid.layout(length(sp$grobs), 1, heights = grid::unit(sp$heights, "null"))
   grid::pushViewport(grid::viewport(layout = lay))
   for (i in seq_along(sp$grobs)) {
@@ -65,6 +66,7 @@ draw_stacked <- function(sp) {
     grid::popViewport()
   }
   grid::popViewport()
+  if (!is.null(vp)) grid::popViewport()
 }
 
 # ---------------- cutoff scan: five KM panels ----------------

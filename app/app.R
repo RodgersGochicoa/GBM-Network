@@ -53,7 +53,8 @@ analysis_bar <- conditionalPanel(
       div(class = "segmented",
           radioButtons("split", "Split", inline = TRUE, selected = "Median",
                        choices = stats::setNames(split_defs$id, split_defs$label))),
-      div(class = "bar-status", uiOutput("bar_status", inline = TRUE))
+      div(class = "bar-status", uiOutput("bar_status", inline = TRUE)),
+      div(class = "bar-download", downloadButton("dl_all", "Download figures (PDF)", class = "btn-default"))
   )
 )
 
@@ -384,7 +385,6 @@ server <- function(input, output, session) {
   })
   
   # ---------- cutoff scan ----------
-  output$scan_km <- renderPlot(plot_km_scan(base()$df, scan_r(), base()$gene), bg = "white")
   
   output$scan_table <- renderUI({
     sc <- scan_r(); pm <- perm_r()
@@ -423,16 +423,6 @@ server <- function(input, output, session) {
   })
   
   # ---------- selected split ----------
-  output$violin <- renderPlot({
-    s <- sel(); plot_violin(s$df, s$gene, s$cutoff, s$split$label)
-  }, bg = "white")
-  
-  output$km_main <- renderPlot({
-    s <- sel(); sv <- s$df[s$df$os_ok, ]
-    hr <- cox_term(fit_cox(sv, "group"), "^groupHigh$", ph = FALSE)
-    draw_stacked(plot_km_risk(sv, s$gene, s$split$label, s$p, hr))
-  }, bg = "white")
-  
   cox_r <- reactive(cox_models(sel()$df))
   output$cox_table <- renderUI({
     cr <- cox_r()
@@ -443,12 +433,6 @@ server <- function(input, output, session) {
     result_table(tbl, num_cols = c("HR (95% CI)", "p", "n", "Deaths", "PH p"), sig = list(p = cr$p))
   })
   
-  output$forest <- renderPlot({
-    s <- sel(); clin <- covars_present(s$df, CLIN_VARS)
-    fit <- fit_cox(s$df, paste(c("group", clin), collapse = " + "))
-    validate(need(!is.null(fit), "The adjusted model could not be fitted."))
-    plot_forest(tidy_cox(fit, s$gene), "Adjusted Cox model")
-  }, bg = "white")
   
   # ---------- expression ----------
   de_r <- reactive({
@@ -456,8 +440,6 @@ server <- function(input, output, session) {
     withProgress(message = "Comparing expression across all genes", value = 0.5,
                  de_table(rv$data$expr[, b$keep, drop = FALSE], s$df$group))
   })
-  
-  output$volcano <- renderPlot(plot_volcano(de_r(), sel()$gene, DE_FDR, DE_LFC), bg = "white")
   
   output$de_counts <- renderUI({
     cat <- classify_de(de_r(), DE_FDR, DE_LFC)
@@ -481,11 +463,6 @@ server <- function(input, output, session) {
                       log2FC = sprintf("%.2f", top$logFC), FDR = fmt_p(top$FDR), check.names = FALSE)
     tagList(h4(style = "margin-top: 8px;", "Strongest genes"), result_table(tbl, num_cols = c("log2FC", "FDR")))
   })
-  
-  output$heatmap <- renderPlot({
-    s <- sel(); b <- base()
-    plot_heatmap(rv$data$expr[, b$keep, drop = FALSE], s$df, de_r(), s$gene)
-  }, bg = "white")
   
   output$heatmap_legend <- renderUI({
     s <- sel(); dd <- s$df[order(s$df$group, s$df$expr), ]
@@ -511,16 +488,6 @@ server <- function(input, output, session) {
                 choices = stats::setNames(g$pathway, pretty_pathway(g$pathway)), selected = g$pathway[1])
   })
   
-  output$gsea_lolli <- renderPlot(plot_gsea_lollipop(gsea_r()$res, sel()$gene), bg = "white")
-  
-  output$gsea_curve <- renderPlot({
-    req(input$pathway); g <- gsea_r()
-    row <- g$res[g$res$pathway == input$pathway, ]
-    req(nrow(row) == 1)
-    plot_gsea_curve(gsea_curve(g$ranked, rv$data$gene_sets[[input$pathway]]),
-                    pretty_pathway(input$pathway), row$NES, row$FDR)
-  }, bg = "white")
-  
   output$gsea_table <- renderUI({
     g <- gsea_r()$res
     tbl <- data.frame(Pathway = pretty_pathway(g$pathway), Genes = g$size,
@@ -539,14 +506,6 @@ server <- function(input, output, session) {
     list(df = df, vh = b$vh, loo = b$loo, gene = s$gene,
          assoc = verhaak_association(df$group, df$subtype), lrt = verhaak_lrt(df))
   })
-  
-  output$vh_comp   <- renderPlot({ v <- vh_r(); plot_verhaak_composition(v$df, v$gene, v$assoc) }, bg = "white")
-  output$vh_scores <- renderPlot({ v <- vh_r(); plot_verhaak_scores(v$df, v$vh, v$gene) }, bg = "white")
-  output$vh_km <- renderPlot({
-    v <- vh_r(); p <- plot_km_by_subtype(v$df[v$df$os_ok, ], v$gene)
-    validate(need(!is.null(p), "Too few patients per subtype to compare."))
-    p
-  }, bg = "white")
   
   output$vh_lrt <- renderUI({
     v <- vh_r(); l <- v$lrt
@@ -568,6 +527,105 @@ server <- function(input, output, session) {
         "%s is in a Verhaak signature, so subtypes here were recomputed without it.", v$gene))
     )
   })
+  
+  
+  # ---------- figure registry: screen, PNG and PDF all draw from here ----------
+  fig_defs <- list(
+    scan_km = list(title = "Survival at each cutoff", w = 13, h = 4.4,
+                   make = function() plot_km_scan(base()$df, scan_r(), base()$gene)),
+    violin = list(title = "Expression by group", w = 5.5, h = 6,
+                  make = function() { s <- sel(); plot_violin(s$df, s$gene, s$cutoff, s$split$label) }),
+    km_main = list(title = "Overall survival", w = 7.5, h = 7,
+                   make = function() {
+                     s <- sel(); sv <- s$df[s$df$os_ok, ]
+                     hr <- cox_term(fit_cox(sv, "group"), "^groupHigh$", ph = FALSE)
+                     plot_km_risk(sv, s$gene, s$split$label, s$p, hr)
+                   }),
+    forest = list(title = "Adjusted Cox model", w = 9, h = 5,
+                  make = function() {
+                    s <- sel(); clin <- covars_present(s$df, CLIN_VARS)
+                    fit <- fit_cox(s$df, paste(c("group", clin), collapse = " + "))
+                    validate(need(!is.null(fit), "The adjusted model could not be fitted."))
+                    plot_forest(tidy_cox(fit, s$gene), "Adjusted Cox model")
+                  }),
+    volcano = list(title = "Volcano plot", w = 7, h = 6,
+                   make = function() plot_volcano(de_r(), sel()$gene, DE_FDR, DE_LFC)),
+    heatmap = list(title = "Top genes across patients", w = 10, h = 11,
+                   make = function() {
+                     s <- sel(); b <- base()
+                     plot_heatmap(rv$data$expr[, b$keep, drop = FALSE], s$df, de_r(), s$gene)
+                   },
+                   make_export = function() {   # downloads get a drawn legend for the tracks
+                     s <- sel(); b <- base(); dd <- s$df[order(s$df$group, s$df$expr), ]
+                     stack_plots(list(plot_heatmap(rv$data$expr[, b$keep, drop = FALSE], s$df, de_r(), s$gene),
+                                      plot_track_legend(heatmap_tracks(dd, s$gene))), heights = c(8, 1.6))
+                   }),
+    gsea_lolli = list(title = "Hallmark pathways", w = 9, h = 6,
+                      make = function() plot_gsea_lollipop(gsea_r()$res, sel()$gene)),
+    gsea_curve = list(title = "Enrichment curve", w = 7, h = 5,
+                      make = function() {
+                        g <- gsea_r()
+                        pw <- if (!is.null(input$pathway) && input$pathway %in% g$res$pathway) input$pathway else g$res$pathway[1]
+                        row <- g$res[g$res$pathway == pw, ]
+                        plot_gsea_curve(gsea_curve(g$ranked, rv$data$gene_sets[[pw]]), pretty_pathway(pw), row$NES, row$FDR)
+                      }),
+    vh_comp = list(title = "Verhaak subtype composition", w = 6, h = 5.5,
+                   make = function() { v <- vh_r(); plot_verhaak_composition(v$df, v$gene, v$assoc) }),
+    vh_scores = list(title = "Verhaak signature scores", w = 9, h = 5,
+                     make = function() { v <- vh_r(); plot_verhaak_scores(v$df, v$vh, v$gene) }),
+    vh_km = list(title = "Survival within each subtype", w = 12, h = 4.6,
+                 make = function() {
+                   v <- vh_r(); p <- plot_km_by_subtype(v$df[v$df$os_ok, ], v$gene)
+                   validate(need(!is.null(p), "Too few patients per subtype to compare."))
+                   p
+                 })
+  )
+  
+  wm_footer <- function() {
+    s <- sel()
+    sprintf("%s | %s split | %s, data %s | generated %s | contact %s for unwatermarked figures",
+            s$gene, s$split$label, cohort_label(rv$active), rv$data$build_info$version,
+            format(Sys.Date()), WATERMARK_OWNER)
+  }
+  export_fig <- function(def) (if (!is.null(def$make_export)) def$make_export else def$make)()
+  
+  for (fid in names(fig_defs)) local({
+    id <- fid
+    output[[id]] <- renderPlot({
+      draw_fig(fig_defs[[id]]$make())
+      if (WATERMARK_ON_SCREEN) draw_watermark(wm_main(), wm_footer())
+    }, bg = "white")
+    output[[paste0("dl_", id)]] <- downloadHandler(
+      filename = function() { s <- sel(); sprintf("%s_%s_%s.png", s$gene, s$split$id, id) },
+      content  = function(file) {
+        def <- fig_defs[[id]]
+        save_png(file, export_fig(def), def$w, def$h, wm_main(), wm_footer())
+      })
+  })
+  
+  output$dl_all <- downloadHandler(
+    filename = function() { s <- sel(); sprintf("%s_%s_figures.pdf", s$gene, s$split$id) },
+    content  = function(file) {
+      s <- sel(); built <- list(); skipped <- character(); ids <- names(fig_defs)
+      withProgress(message = "Building figures", value = 0, {
+        for (i in seq_along(ids)) {
+          def <- fig_defs[[ids[i]]]
+          setProgress((i - 1) / length(ids), detail = def$title)
+          f <- tryCatch(export_fig(def), error = function(e) e)
+          if (inherits(f, "error") || is.null(f)) {
+            why <- if (inherits(f, "error") && nzchar(conditionMessage(f))) conditionMessage(f) else "not available"
+            skipped <- c(skipped, paste0(def$title, ": ", why))
+          } else built[[ids[i]]] <- list(fig = f, w = def$w, h = def$h, title = def$title)
+        }
+      })
+      b <- base()
+      cover <- c(paste("Gene:", s$gene),
+                 paste("Split:", s$split$label),
+                 paste("Cohort:", cohort_label(rv$active), " | data version", rv$data$build_info$version),
+                 sprintf("Patients: %d with RNA-seq, %d with survival data", nrow(b$df), sum(b$df$os_ok)),
+                 paste("Generated:", format(Sys.time(), "%Y-%m-%d %H:%M")))
+      save_pdf(file, built, cover, skipped, wm_main(), wm_footer())
+    })
   
   # ---------- diagnostics ----------
   pkg_results <- eventReactive(input$run_pkg, {

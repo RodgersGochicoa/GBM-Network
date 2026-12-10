@@ -8,7 +8,10 @@ pl_card <- function(title, ..., subtitle = NULL, class = NULL) {
       div(class = "pl-card-body", ...))
 }
 
-plate <- function(id, height) div(class = "plate", plotOutput(id, height = height))
+plate <- function(id, height) {
+  tagList(div(class = "plate", plotOutput(id, height = height)),
+          div(class = "fig-tools", downloadLink(paste0("dl_", id), "Download PNG")))
+}
 
 coming_soon <- function(title, body) {
   div(class = "coming-soon",

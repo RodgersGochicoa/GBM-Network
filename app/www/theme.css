@@ -403,3 +403,10 @@ label, .control-label { color: var(--ash); font-weight: 400; }
   font-family: var(--body); font-size: 12px; font-weight: 400; color: var(--bolt);
   border: 1px solid rgba(236, 180, 40, 0.4); border-radius: 999px; padding: 1px 9px;
 }
+
+/* figure downloads */
+.fig-tools { text-align: right; margin-top: 6px; }
+.fig-tools a { font-size: 12.5px; color: var(--ash); text-decoration: none; }
+.fig-tools a:hover, .fig-tools a:focus { color: var(--bolt); text-decoration: underline; }
+.bar-download { padding-bottom: 1px; }
+.bar-download .btn { white-space: nowrap; }
