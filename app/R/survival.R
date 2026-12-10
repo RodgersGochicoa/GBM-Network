@@ -2,7 +2,8 @@
 # Survival: the five splits, log-rank, permutation min-p, Cox models
 # ============================================================
 
-# One rule for all splits: High = value > cutoff, Low = value <= cutoff.
+# One rule for all splits (as in the lab pipeline): High = value >= cutoff, Low = value < cutoff.
+# Cutoffs are computed on every patient with RNA-seq, including those without survival data.
 split_defs <- data.frame(
   id    = c("Q4_vs_Q1Q3", "Q1_vs_Q2Q4", "Median", "T3_vs_T1T2", "T1_vs_T2T3"),
   label = c("Q4 vs Q1-Q3", "Q1 vs Q2-Q4", "Median", "T3 vs T1-T2", "T1 vs T2-T3"),
@@ -12,7 +13,7 @@ split_defs <- data.frame(
 
 make_split <- function(x, prob) {
   cutoff <- stats::quantile(x, probs = prob, na.rm = TRUE, names = FALSE)
-  factor(ifelse(x > cutoff, "High", "Low"), levels = c("Low", "High"))
+  factor(ifelse(x >= cutoff, "High", "Low"), levels = c("Low", "High"))
 }
 
 # Two-group log-rank test (same statistic as survival::survdiff), vectorised

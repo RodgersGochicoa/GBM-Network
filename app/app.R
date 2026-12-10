@@ -89,7 +89,7 @@ ui <- navbarPage(
   # ---------- cutoff scan ----------
   tabPanel("Cutoff scan", value = "scan",
            pl_card("Survival at each cutoff",
-                   subtitle = "Each panel splits patients at a different expression cutoff. High is above the cutoff; Low is at or below it.",
+                   subtitle = "Each panel splits patients at a different expression cutoff. High is at or above the cutoff; Low is below it.",
                    plate("scan_km", "340px")),
            fluidRow(
              column(8, pl_card("Cutoff comparison",
@@ -322,19 +322,24 @@ server <- function(input, output, session) {
     validate(need(!is.null(d), "Load data on the Data tab to begin."),
              need(!is.null(gene_sel()), "Enter a gene and select Analyze."))
     g <- gene_sel()
-    keep <- d$clinical$os_valid %in% TRUE
-    cl <- d$clinical[keep, ]
-    df <- data.frame(patient_id = cl$patient_id, time = cl$OS, event = cl$event,
-                     expr = as.numeric(d$expr[g, keep]), age = cl$age,
+    # Every patient with RNA-seq is kept: cutoffs and expression analyses use all of them.
+    # Survival is set to NA where it is missing, so KM / log-rank / Cox drop only those patients.
+    keep  <- rep(TRUE, ncol(d$expr))
+    cl    <- d$clinical
+    os_ok <- cl$os_valid %in% TRUE
+    df <- data.frame(patient_id = cl$patient_id,
+                     time  = ifelse(os_ok, cl$OS, NA_real_),
+                     event = ifelse(os_ok, cl$event, NA_integer_),
+                     expr = as.numeric(d$expr[g, ]), age = cl$age,
                      sex = droplevels(as.factor(cl$sex)),
                      treatment = droplevels(as.factor(cl$treatment)), stringsAsFactors = FALSE)
+    df$os_ok <- os_ok
     # merge treatment groups too small to estimate (< 5 patients) with None/Unknown
     tx <- as.character(df$treatment); small <- names(which(table(tx) < 5))
     if (length(small)) {
       tx[tx %in% c(small, "None/Unknown")] <- "Other or unknown"
       df$treatment <- droplevels(factor(tx, levels = c(levels(df$treatment), "Other or unknown")))
     }
-    
     if (!is.null(cl$grade)) df$grade <- droplevels(as.factor(cl$grade))
     vh <- verhaak_for_gene(d, g)
     if (!is.null(vh))
@@ -347,9 +352,10 @@ server <- function(input, output, session) {
   scan_r <- reactive(scan_splits(base()$df))
   
   perm_r <- reactive({
-    b <- base(); B <- perm_B(); set.seed(1)
+    b <- base(); B <- perm_B(); set.seed(1); ok <- b$df$os_ok
+    splits <- lapply(all_splits(b$df$expr), function(g) g[ok])
     withProgress(message = sprintf("Running %s permutations", format(B, big.mark = ",")), value = 0,
-                 perm_min_p(b$df$time, b$df$event, all_splits(b$df$expr), B, progress = function(f) setProgress(f)))
+                 perm_min_p(b$df$time[ok], b$df$event[ok], splits, B, progress = function(f) setProgress(f)))
   })
   observeEvent(input$perm_more, perm_B(2000))
   
@@ -370,7 +376,8 @@ server <- function(input, output, session) {
     b <- base(); s <- tryCatch(sel(), error = function(e) NULL)
     tagList(
       span(class = "bar-fact gene", b$gene),
-      span(class = "bar-fact", sprintf("%d patients, %d deaths", nrow(b$df), sum(b$df$event))),
+      span(class = "bar-fact", sprintf("%d patients (%d with survival), %d deaths",
+                                       nrow(b$df), sum(b$df$os_ok), sum(b$df$event, na.rm = TRUE))),
       if (!is.null(s)) span(class = "bar-fact",
                             sprintf("%d low, %d high", sum(s$df$group == "Low"), sum(s$df$group == "High")))
     )
@@ -389,8 +396,10 @@ server <- function(input, output, session) {
     tagList(
       result_table(tbl, row_class = ifelse(sc$id == input$split, "is-current", ""),
                    sig = list(`Log-rank p` = sc$p_logrank, `Holm p` = sc$p_holm, `Permutation p` = sc$p_perm)),
-      p(class = "table-note", sprintf(
-        "Highlighted: the split chosen in the bar above. Lowest raw p: %s. Permutation p from %s shuffles.",
+      p(class = "table-note", sprintf(paste(
+        "Cutoffs and n use all %d patients with RNA-seq; survival statistics use the %d with follow-up.",
+        "Highlighted: the split chosen in the bar above. Lowest raw p: %s. Permutation p from %s shuffles."),
+        nrow(base()$df), sum(base()$df$os_ok),
         sc$label[which.min(sc$p_logrank)], format(length(pm), big.mark = ",")))
     )
   })
@@ -419,9 +428,9 @@ server <- function(input, output, session) {
   }, bg = "white")
   
   output$km_main <- renderPlot({
-    s <- sel()
-    hr <- cox_term(fit_cox(s$df, "group"), "^groupHigh$", ph = FALSE)
-    draw_stacked(plot_km_risk(s$df, s$gene, s$split$label, s$p, hr))
+    s <- sel(); sv <- s$df[s$df$os_ok, ]
+    hr <- cox_term(fit_cox(sv, "group"), "^groupHigh$", ph = FALSE)
+    draw_stacked(plot_km_risk(sv, s$gene, s$split$label, s$p, hr))
   }, bg = "white")
   
   cox_r <- reactive(cox_models(sel()$df))
@@ -534,7 +543,7 @@ server <- function(input, output, session) {
   output$vh_comp   <- renderPlot({ v <- vh_r(); plot_verhaak_composition(v$df, v$gene, v$assoc) }, bg = "white")
   output$vh_scores <- renderPlot({ v <- vh_r(); plot_verhaak_scores(v$df, v$vh, v$gene) }, bg = "white")
   output$vh_km <- renderPlot({
-    v <- vh_r(); p <- plot_km_by_subtype(v$df, v$gene)
+    v <- vh_r(); p <- plot_km_by_subtype(v$df[v$df$os_ok, ], v$gene)
     validate(need(!is.null(p), "Too few patients per subtype to compare."))
     p
   }, bg = "white")
@@ -588,8 +597,9 @@ server <- function(input, output, session) {
   observeEvent(input$run_perm, {
     b <- speed_inputs(); if (is.null(b)) return()
     B <- max(20, as.integer(input$perm_B)); t0 <- Sys.time()
+    ok <- b$df$os_ok; splits <- lapply(all_splits(b$df$expr), function(g) g[ok])
     perm <- withProgress(message = "Timing permutations", value = 0,
-                         perm_min_p(b$df$time, b$df$event, all_splits(b$df$expr), B, progress = function(f) setProgress(f)))
+                         perm_min_p(b$df$time[ok], b$df$event[ok], splits, B, progress = function(f) setProgress(f)))
     secs <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
     add_speed(sprintf("Permutation min-p, %s, B = %d", b$gene, B),
               sprintf("est. %.0f s for B = 2,000", secs * 2000 / B), secs)
