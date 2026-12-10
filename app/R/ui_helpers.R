@@ -10,7 +10,7 @@ pl_card <- function(title, ..., subtitle = NULL, class = NULL) {
 
 plate <- function(id, height) {
   tagList(div(class = "plate", plotOutput(id, height = height)),
-          div(class = "fig-tools", downloadLink(paste0("dl_", id), "Download PNG")))
+          div(class = "fig-tools", actionLink(paste0("dl_", id), "Download PNG")))
 }
 
 coming_soon <- function(title, body) {

@@ -54,7 +54,7 @@ analysis_bar <- conditionalPanel(
           radioButtons("split", "Split", inline = TRUE, selected = "Median",
                        choices = stats::setNames(split_defs$id, split_defs$label))),
       div(class = "bar-status", uiOutput("bar_status", inline = TRUE)),
-      div(class = "bar-download", downloadButton("dl_all", "Download figures (PDF)", class = "btn-default"))
+      div(class = "bar-download", actionButton("dl_all", "Download figures (PDF)", class = "btn-default"))
   )
 )
 
@@ -589,43 +589,55 @@ server <- function(input, output, session) {
   }
   export_fig <- function(def) (if (!is.null(def$make_export)) def$make_export else def$make)()
   
+  # Shinylive does not serve downloadHandler files, so files are sent to the
+  # page as base64 and saved there by www/app.js ("download-file" handler).
+  send_file <- function(path, name, mime) {
+    bytes <- readBin(path, "raw", file.info(path)$size)
+    session$sendCustomMessage("download-file",
+                              list(name = name, mime = mime, data = jsonlite::base64_enc(bytes)))
+  }
+  export_failed <- function(e) showNotification(
+    paste("The download could not be created:", conditionMessage(e)), type = "error", duration = NULL)
+  
   for (fid in names(fig_defs)) local({
     id <- fid
     output[[id]] <- renderPlot({
       draw_fig(fig_defs[[id]]$make())
       if (WATERMARK_ON_SCREEN) draw_watermark(wm_main(), wm_footer())
     }, bg = "white")
-    output[[paste0("dl_", id)]] <- downloadHandler(
-      filename = function() { s <- sel(); sprintf("%s_%s_%s.png", s$gene, s$split$id, id) },
-      content  = function(file) {
-        def <- fig_defs[[id]]
-        save_png(file, export_fig(def), def$w, def$h, wm_main(), wm_footer())
-      })
+    observeEvent(input[[paste0("dl_", id)]], {
+      tryCatch({
+        s <- sel(); def <- fig_defs[[id]]; tmp <- tempfile(fileext = ".png")
+        withProgress(message = paste("Preparing", def$title), value = 0.5,
+                     save_png(tmp, export_fig(def), def$w, def$h, wm_main(), wm_footer()))
+        send_file(tmp, sprintf("%s_%s_%s.png", s$gene, s$split$id, id), "image/png")
+      }, error = export_failed)
+    })
   })
   
-  output$dl_all <- downloadHandler(
-    filename = function() { s <- sel(); sprintf("%s_%s_figures.pdf", s$gene, s$split$id) },
-    content  = function(file) {
-      s <- sel(); built <- list(); skipped <- character(); ids <- names(fig_defs)
-      withProgress(message = "Building figures", value = 0, {
-        for (i in seq_along(ids)) {
-          def <- fig_defs[[ids[i]]]
-          setProgress((i - 1) / length(ids), detail = def$title)
-          f <- tryCatch(export_fig(def), error = function(e) e)
-          if (inherits(f, "error") || is.null(f)) {
-            why <- if (inherits(f, "error") && nzchar(conditionMessage(f))) conditionMessage(f) else "not available"
-            skipped <- c(skipped, paste0(def$title, ": ", why))
-          } else built[[ids[i]]] <- list(fig = f, w = def$w, h = def$h, title = def$title)
-        }
-      })
-      b <- base()
-      cover <- c(paste("Gene:", s$gene),
-                 paste("Split:", s$split$label),
-                 paste("Cohort:", cohort_label(rv$active), " | data version", rv$data$build_info$version),
-                 sprintf("Patients: %d with RNA-seq, %d with survival data", nrow(b$df), sum(b$df$os_ok)),
-                 paste("Generated:", format(Sys.time(), "%Y-%m-%d %H:%M")))
-      save_pdf(file, built, cover, skipped, wm_main(), wm_footer())
+  observeEvent(input$dl_all, tryCatch({
+    s <- sel(); built <- list(); skipped <- character(); ids <- names(fig_defs)
+    file <- tempfile(fileext = ".pdf")
+    withProgress(message = "Building figures", value = 0, {
+      for (i in seq_along(ids)) {
+        def <- fig_defs[[ids[i]]]
+        setProgress((i - 1) / length(ids), detail = def$title)
+        f <- tryCatch(export_fig(def), error = function(e) e)
+        if (inherits(f, "error") || is.null(f)) {
+          why <- if (inherits(f, "error") && nzchar(conditionMessage(f))) conditionMessage(f) else "not available"
+          skipped <- c(skipped, paste0(def$title, ": ", why))
+        } else built[[ids[i]]] <- list(fig = f, w = def$w, h = def$h, title = def$title)
+      }
     })
+    b <- base()
+    cover <- c(paste("Gene:", s$gene),
+               paste("Split:", s$split$label),
+               paste("Cohort:", cohort_label(rv$active), " | data version", rv$data$build_info$version),
+               sprintf("Patients: %d with RNA-seq, %d with survival data", nrow(b$df), sum(b$df$os_ok)),
+               paste("Generated:", format(Sys.time(), "%Y-%m-%d %H:%M")))
+    save_pdf(file, built, cover, skipped, wm_main(), wm_footer())
+    send_file(file, sprintf("%s_%s_figures.pdf", s$gene, s$split$id), "application/pdf")
+  }, error = export_failed))
   
   # ---------- diagnostics ----------
   pkg_results <- eventReactive(input$run_pkg, {
