@@ -4,14 +4,15 @@
 # ============================================================
 
 WATERMARK_OWNER     <- "Johnathan R. Gochicoa"   
-WATERMARK_ON_SCREEN <- TRUE        
+WATERMARK_ON_SCREEN <- FALSE         
 
 wm_main <- function() paste0("\u00A9 ", WATERMARK_OWNER, " | Pointer Lab | not for publication")
 
 # Draw a figure object: a ggplot, or a stacked plot from stack_plots()
 draw_fig <- function(fig, vp = NULL) {
   if (inherits(fig, "ggplot")) {
-    if (is.null(vp)) print(fig) else print(fig, vp = vp)
+    # print() skips the new page when a viewport is given, so start one explicitly
+    if (is.null(vp)) print(fig) else { grid::grid.newpage(); print(fig, newpage = FALSE, vp = vp) }
   } else if (is.list(fig) && !is.null(fig$grobs)) {
     draw_stacked(fig, vp)
   } else stop("Unknown figure type")
