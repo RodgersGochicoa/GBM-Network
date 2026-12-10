@@ -91,6 +91,16 @@ cox_term <- function(fit, pattern, ph = TRUE) {
              p = co[i, "Pr(>|z|)"], n = fit$n, events = fit$nevent, ph_p = ph_p)
 }
 
+# Clinical covariates used in adjusted models, when present with 2+ levels.
+# grade is only in files whose clinical data record it (typically LGG).
+CLIN_VARS <- c("age", "sex", "treatment", "grade")
+
+clin_label <- function(clin) {
+  nm <- c(age = "age", sex = "sex", treatment = "treatment", grade = "grade")[clin]
+  out <- paste(nm, collapse = " + ")
+  paste0(toupper(substr(out, 1, 1)), substring(out, 2))
+}
+
 covars_present <- function(df, vars) {
   vars[vapply(vars, function(v) v %in% names(df) && length(unique(stats::na.omit(df[[v]]))) > 1,
               logical(1))]
@@ -98,13 +108,14 @@ covars_present <- function(df, vars) {
 
 # The six (or four, without subtype) models for the selected split
 cox_models <- function(df) {
-  clin <- covars_present(df, c("age", "sex", "treatment"))
+  clin <- covars_present(df, CLIN_VARS)
   sub  <- covars_present(df, "subtype")
+  adj  <- clin_label(clin)
   specs <- list(
-    c("Binary",     "Unadjusted",            "group",                                   "^groupHigh$"),
-    c("Binary",     "Age + sex + treatment", paste(c("group", clin), collapse = " + "), "^groupHigh$"),
-    c("Continuous", "Unadjusted",            "expr",                                    "^expr$"),
-    c("Continuous", "Age + sex + treatment", paste(c("expr", clin), collapse = " + "),  "^expr$")
+    c("Binary",     "Unadjusted", "group",                                   "^groupHigh$"),
+    c("Binary",     adj,          paste(c("group", clin), collapse = " + "), "^groupHigh$"),
+    c("Continuous", "Unadjusted", "expr",                                    "^expr$"),
+    c("Continuous", adj,          paste(c("expr", clin), collapse = " + "),  "^expr$")
   )
   if (length(sub)) {
     specs <- append(specs, list(
@@ -128,6 +139,9 @@ tidy_cox <- function(fit, gene) {
   lab[is_sex] <- paste0("Sex: ", sub("^sex", "", terms[is_sex]), " vs ", ref_sex)
   is_tx <- grepl("^treatment", terms)
   lab[is_tx] <- paste0("Treatment: ", sub("^treatment", "", terms[is_tx]))
+  is_gr <- grepl("^grade", terms)
+  ref_gr <- if (!is.null(fit$xlevels$grade)) fit$xlevels$grade[1] else ""
+  lab[is_gr] <- paste0("Grade: ", sub("^grade", "", terms[is_gr]), " vs ", ref_gr)
   is_sub <- grepl("^subtype", terms)
   lab[is_sub] <- paste0("Subtype: ", sub("^subtype", "", terms[is_sub]))
   data.frame(term = terms, label = lab, HR = ci[, "exp(coef)"], lower = ci[, "lower .95"],

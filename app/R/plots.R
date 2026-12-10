@@ -38,7 +38,12 @@ km_steps <- function(fit) {
   df[order(df$strata, df$time), ]
 }
 
-month_breaks <- function(t) seq(0, max(12, ceiling(max(t, na.rm = TRUE) / 12) * 12), by = 12)
+# Tick spacing adapts to follow-up: 12 months for GBM-length follow-up, wider for LGG
+month_breaks <- function(t) {
+  mx <- max(t, na.rm = TRUE)
+  by <- if (mx <= 84) 12 else if (mx <= 168) 24 else if (mx <= 300) 48 else 60
+  seq(0, max(by, ceiling(mx / by) * by), by = by)
+}
 
 # ---- stacking ggplots with aligned axes (KM + risk table) ----
 stack_plots <- function(plots, heights) {

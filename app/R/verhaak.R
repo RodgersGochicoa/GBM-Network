@@ -23,7 +23,7 @@ verhaak_association <- function(group, subtype) {
 
 # Does the gene add information beyond subtype + clinical covariates?
 verhaak_lrt <- function(df) {
-  clin <- covars_present(df, c("age", "sex", "treatment"))
+  clin <- covars_present(df, CLIN_VARS)
   cc <- stats::na.omit(df[, c("time", "event", "group", "subtype", clin)])
   cc$subtype <- droplevels(cc$subtype)
   base <- fit_cox(cc, paste(c("subtype", clin), collapse = " + "))

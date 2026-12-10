@@ -391,3 +391,15 @@ label, .control-label { color: var(--ash); font-weight: 400; }
 @media (max-width: 991px) {
   .bar-status { margin-left: 0; width: 100%; }
 }
+
+/* cohort switch and per-cohort summary */
+.cohort-single {
+  font-family: var(--display); font-size: 16px; color: var(--bone);
+  padding: 6px 12px; border: 1px solid var(--seam); border-radius: 9px; background: #0f0e12;
+}
+.cohort-block + .cohort-block { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--seam); }
+.cohort-name { font-family: var(--display); font-size: 17px; font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+.cohort-active {
+  font-family: var(--body); font-size: 12px; font-weight: 400; color: var(--bolt);
+  border: 1px solid rgba(236, 180, 40, 0.4); border-radius: 999px; padding: 1px 9px;
+}
